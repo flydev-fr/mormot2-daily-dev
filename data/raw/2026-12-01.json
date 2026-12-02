@@ -1,0 +1,887 @@
+{
+  "schema": "mormot2-monitor/raw@1",
+  "analysis_schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-01",
+  "repo": "synopse/mORMot2",
+  "generated_at": "2026-12-02T03:40:32Z",
+  "range": {
+    "since": "2026-11-30T23:00:00Z",
+    "until": "2026-12-01T23:00:00Z",
+    "base_sha": "00e72cf91c04a526116db82cfe05913314c43a20",
+    "head_sha": "d8906dbdc11e3e8903c0f5fde7d70cab5d674144"
+  },
+  "version": {
+    "after": "2.4.18286",
+    "before": "2.4.18272"
+  },
+  "totals": {
+    "commits": 14,
+    "additions": 961,
+    "deletions": 263
+  },
+  "commits": [
+    {
+      "sha": "d8906dbdc11e3e8903c0f5fde7d70cab5d674144",
+      "short_sha": "d8906dbd",
+      "subject": "crypt: fix JWT audience validation in TJwtAbstract.Parse",
+      "body": "- distinguish JSON audience strings from actual arrays\n- reject empty or undecodable audience arrays\n- prevent failed audience parsing from returning jwtValid\n- preserve existing audience matching options",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T20:42:50Z",
+      "url": "https://github.com/synopse/mORMot2/commit/d8906dbdc11e3e8903c0f5fde7d70cab5d674144",
+      "parents": [
+        "2424e43fe66eddacda8ba5e56ece4bc69da8cf36"
+      ],
+      "stats": {
+        "additions": 61,
+        "deletions": 4,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/crypt/mormot.crypt.jwt.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 2,
+          "patch": "@@ -1227,13 +1227,14 @@ procedure TJwtAbstract.Parse(const Token: RawUtf8; var Jwt: TJwtContent;\n             if not (joNoAudienceCheck in fOptions) then\r\n             begin\r\n               Jwt.result := jwtUnknownAudience;\r\n-              if info.Value^ = '[' then\r\n+              if (info.Value^ = '[') and\r\n+                 not info.WasString then\r\n               begin // \"aud\": [\"https://example.com\", \"https://another.com\"]\r\n                 aud.Json := info.Value + 1;\r\n                 repeat\r\n                   aud.GetJsonField;\r\n                   if aud.Json = nil then\r\n-                    break;\r\n+                    exit; // invalid or empty audience array\r\n                   a := -1;\r\n                   if aud.WasString then\r\n                     a := FindNonVoidRawUtf8(pointer(fAudience),\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18285\n+18286",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18285'\r\n+'2.4.18286'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.crypt.pas",
+          "status": "modified",
+          "additions": 56,
+          "deletions": 0,
+          "patch": "@@ -1394,6 +1394,61 @@ procedure TTestCoreCrypto._JWT;\n     end;\r\n   end;\r\n \r\n+  procedure TestAudienceParsing;\r\n+  var\r\n+    j: TJwtAbstract;\r\n+    jwt: TJwtContent;\r\n+\r\n+    procedure CheckAud(const Aud: RawUtf8; Expected: TJwtResult);\r\n+    begin\r\n+      j.Parse(\r\n+        BinToBase64Uri('{\"alg\":\"HS256\",\"typ\":\"JWT\"}') + '.' +\r\n+        BinToBase64Uri('{\"aud\":' + Aud + ',\"probe\":\"ok\"}') + '.',\r\n+        jwt);\r\n+      Check(jwt.result = Expected);\r\n+      if Expected = jwtValid then\r\n+        CheckEqual(jwt.data.U['probe'], 'ok');\r\n+    end;\r\n+\r\n+  begin\r\n+    j := TJwtHS256.Create('secret', 0, [jrcAudience], ['svc']);\r\n+    try\r\n+      // existing valid behavior\r\n+      CheckAud('\"svc\"', jwtValid);\r\n+      Check(jwt.audience = [0]);\r\n+      CheckAud('[\"svc\"]', jwtValid);\r\n+      Check(jwt.audience = [0]);\r\n+      CheckAud('[ \"svc\" ]', jwtValid);\r\n+      // existing rejection behavior\r\n+      CheckAud('\"other\"', jwtUnknownAudience);\r\n+      CheckAud('[\"other\"]', jwtUnknownAudience);\r\n+      CheckAud('[\"svc\",\"other\"]', jwtUnknownAudience);\r\n+      // security regression tests\r\n+      CheckAud('\"[x\"', jwtUnknownAudience);\r\n+      CheckAud('\"[]\"', jwtUnknownAudience);\r\n+      CheckAud('[]', jwtUnknownAudience);\r\n+      CheckAud('\"[\\\"svc\\\"]\"', jwtUnknownAudience);\r\n+      // preserve explicit permissive behavior\r\n+      j.Options := [joAllowUnexpectedAudience];\r\n+      CheckAud('\"other\"', jwtValid);\r\n+      Check(jwt.audience = []);\r\n+      CheckAud('[\"svc\",\"other\"]', jwtValid);\r\n+      Check(jwt.audience = [0]);\r\n+      CheckAud('[]', jwtUnknownAudience);\r\n+      // preserve in-place JSON restoration\r\n+      j.Options := [joAllClaimsInData];\r\n+      CheckAud('[\"svc\"]', jwtValid);\r\n+      Check(jwt.audience = [0]);\r\n+      CheckEqual(jwt.reg[jrcAudience], '[\"svc\"]');\r\n+      // preserve explicit disabling of audience validation\r\n+      j.Options := [joNoAudienceCheck];\r\n+      CheckAud('\"other\"', jwtValid);\r\n+      Check(jwt.audience = []);\r\n+    finally\r\n+      j.Free;\r\n+    end;\r\n+  end;\r\n+\r\n const\r\n   JWT_RSA: array[0..5] of TJwtRsaClass = (\r\n     TJwtRs256,\r\n@@ -1539,6 +1594,7 @@ procedure TTestCoreCrypto._JWT;\n         [jrcIssuer, jrcExpirationTime], [], 60), 'OpenSSL', 100);\r\n     end;\r\n   {$endif USE_OPENSSL}\r\n+  TestAudienceParsing;\r\n end;\r\n \r\n type\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Crypto",
+        "Tests"
+      ],
+      "units": [
+        "mormot.crypt.jwt"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "2424e43fe66eddacda8ba5e56ece4bc69da8cf36",
+      "short_sha": "2424e43f",
+      "subject": "net: fixed TLS MaxConnections accounting",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T20:35:44Z",
+      "url": "https://github.com/synopse/mORMot2/commit/2424e43fe66eddacda8ba5e56ece4bc69da8cf36",
+      "parents": [
+        "089c1cdbb91892c5805049ddafb239c486bf65be"
+      ],
+      "stats": {
+        "additions": 12,
+        "deletions": 9,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18284\n+18285",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18284'\r\n+'2.4.18285'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 7,
+          "patch": "@@ -3103,6 +3103,7 @@ function TAsyncConnections.ConnectionNew(aSocket: TNetSocket;\n     LockedInc32(@fConnectionCount);\r\n   end\r\n   else if {$ifndef USE_WINIOCP} (fThreadReadPoll = nil) or {$endif}\r\n+          (acoEnableTls in fOptions) or // ensures TLS connections are registered\r\n           aAddAndSubscribe then\r\n     // ProcessClientStart() won't delay SuscribeConnection + RegisterConnection\r\n     ConnectionAdd(aConnection);\r\n@@ -4174,14 +4175,16 @@ procedure TAsyncServer.DoExecute;\n             continue;\r\n           end\r\n           // ensure we don't have too many connections on this server instance\r\n-          {$ifdef USE_WINIOCP}\r\n-          else if fSockets.fIocpRecvSend.Count > fMaxConnections then\r\n-          {$else}\r\n-          else if (fSockets.fRead.Count > fMaxConnections) or\r\n+          else if ((acoEnableTls in fOptions) and\r\n+                   (fConnectionCount >= fMaxConnections)) or\r\n+                  {$ifdef USE_WINIOCP}\r\n+                  (fSockets.fIocpRecvSend.Count > fMaxConnections) then\r\n+                  {$else}\r\n+                  (fSockets.fRead.Count > fMaxConnections) or\r\n                   (fSockets.fRead.Pending > fMaxPending) then\r\n-             // map THttpAsyncServer.HttpQueueLength property value\r\n-             // (compare Pending, not PendingCount which includes consumed events)\r\n-          {$endif USE_WINIOCP}\r\n+                  // map THttpAsyncServer.HttpQueueLength property value (compare\r\n+                  // Pending, not PendingCount which includes consumed events)\r\n+                  {$endif USE_WINIOCP}\r\n           begin\r\n             client.ShutdownAndClose({rdwr=}false); // e.g. for load balancing\r\n             if Terminated then\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.async"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "089c1cdbb91892c5805049ddafb239c486bf65be",
+      "short_sha": "089c1cdb",
+      "subject": "net: fixed potential resource leak in TNetSocketWrap.Accept",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T20:28:33Z",
+      "url": "https://github.com/synopse/mORMot2/commit/089c1cdbb91892c5805049ddafb239c486bf65be",
+      "parents": [
+        "8fcd445f5188d8b5a4ccbf11de3b7969b2cd4c0a"
+      ],
+      "stats": {
+        "additions": 10,
+        "deletions": 3,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18283\n+18284",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18283'\r\n+'2.4.18284'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 8,
+          "deletions": 1,
+          "patch": "@@ -3716,6 +3716,7 @@ function TNetSocketWrap.Accept(out clientsocket: TNetSocket;\n var\r\n   sock: TSocket;\r\n begin\r\n+  clientsocket := nil;\r\n   if rawError <> nil then\r\n     rawError^ := 0;\r\n   if @self = nil then\r\n@@ -3735,7 +3736,13 @@ function TNetSocketWrap.Accept(out clientsocket: TNetSocket;\n       // note: no sock.SetRecvBufferSize/SetSendBufferSize call on Windows,\r\n       // because the OS is already guessing the best values at runtime\r\n       if async then // doaccept() may have set async=false with accept4()\r\n-        result := clientsocket.MakeAsync\r\n+      begin\r\n+        result := clientsocket.MakeAsync;\r\n+        if result = nrOk then\r\n+          exit;\r\n+        clientsocket.Close;\r\n+        clientsocket := nil;\r\n+      end\r\n       else\r\n         result := nrOK;\r\n     end;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "high"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.sock"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "8fcd445f5188d8b5a4ccbf11de3b7969b2cd4c0a",
+      "short_sha": "8fcd445f",
+      "subject": "net: non-blocking TLS on async server",
+      "body": "- establishes a simpler invariant: all accepted client sockets are non-blocking throughout their lifetime, regardless of TLS or backend",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T20:25:52Z",
+      "url": "https://github.com/synopse/mORMot2/commit/8fcd445f5188d8b5a4ccbf11de3b7969b2cd4c0a",
+      "parents": [
+        "a6fa0532c3862284d357a845c5f48ddc1eddf968"
+      ],
+      "stats": {
+        "additions": 6,
+        "deletions": 10,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18282\n+18283",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18282'\r\n+'2.4.18283'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 8,
+          "patch": "@@ -3970,9 +3970,7 @@ procedure TAsyncServer.OnFirstReadDoTls(Sender: TPollAsyncConnection);\n         fGC1.Safe.UnLock;\r\n       end;\r\n     end;\r\n-    // both OpenSSL and SChannel can retry on a non-blocking socket\r\n-    if Sender.fSocket.MakeAsync <> nrOk then\r\n-      EAsyncConnections.RaiseUtf8('%.TLS MakeAsync failed', [self]);\r\n+    // note: both OpenSSL and SChannel can retry on this non-blocking socket\r\n     Sender.fSecure := NewNetTls;\r\n     try\r\n       Sender.fSecure.AfterAccept(Sender.fSocket, fServer.TLS, nil, nil);\r\n@@ -4119,9 +4117,7 @@ procedure TAsyncServer.DoExecute;\n               end;\r\n             end;\r\n             // prepare the accepted client only if initialization succeeded\r\n-            // (TLS connections remain blocking until TLS setup is finished)\r\n-            if (res = nrOk) and\r\n-               not (acoEnableTls in fOptions) then\r\n+            if res = nrOk then\r\n             begin\r\n               res := client.MakeAsync;\r\n               if res <> nrOk then\r\n@@ -4149,8 +4145,8 @@ procedure TAsyncServer.DoExecute;\n       begin\r\n         // could we Accept one or several incoming connection(s)?\r\n         {DoLog(sllCustom1, 'Execute: before accepted=%', [fAccepted], self);}\r\n-        res := fServer.Sock.Accept(client, sin, // = accept4() on Linux\r\n-          {async=}not (acoEnableTls in fOptions), @err); // see OnFirstReadDoTls\r\n+        res := fServer.Sock.Accept(client, sin, {async=}true, @err);\r\n+        // = accept4() on Linux\r\n       {$endif USE_WINIOCP}\r\n         {DoLog(sllTrace, 'Execute: Accept(%)=% sock=% #% hi=%', [fServer.Port,\r\n           _NR[res], pointer(client), fAccepted, fConnectionHigh], self);}\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.async"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "a6fa0532c3862284d357a845c5f48ddc1eddf968",
+      "short_sha": "a6fa0532",
+      "subject": "net: fixed TLS potential DoS attacks",
+      "body": "- prevent TLS handshake thread starvation by enforcing a five-second deadline and limiting concurrent handshakes for both OpenSSL and SChannel.",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T20:19:26Z",
+      "url": "https://github.com/synopse/mORMot2/commit/a6fa0532c3862284d357a845c5f48ddc1eddf968",
+      "parents": [
+        "f35089befbfdd1e066de553e07d1d9f48d51f449"
+      ],
+      "stats": {
+        "additions": 97,
+        "deletions": 29,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/lib/mormot.lib.openssl11.pas",
+          "status": "modified",
+          "additions": 13,
+          "deletions": 4,
+          "patch": "@@ -12161,10 +12161,13 @@ procedure TOpenSslNetTls.WaitRetry(res, err: integer; var endtix: Int64;\n   end;\n   tix := GetTickCount64;\n   if endtix = 0 then\n-    endtix := tix + 5000 // never loop forever\n-  else if tix > endtix then\n+    endtix := tix + 5000; // never loop forever\n+  if tix >= endtix then\n     raise EOpenSslNetTls.CreateFmt('%s timeout', [ctx]);\n-  fSocket.WaitFor(100, ne);\n+  if endtix - tix < 100 then\n+    fSocket.WaitFor(integer(endtix - tix), ne)\n+  else\n+    fSocket.WaitFor(100, ne);\n end;\n \n procedure TOpenSslNetTls.CheckProc(proc: TOpenSSLProc; const ctx: ShortString);\n@@ -12175,8 +12178,14 @@ procedure TOpenSslNetTls.CheckProc(proc: TOpenSSLProc; const ctx: ShortString);\n   prev: TOpenSslNetTls;\n begin\n   peer := @_PeerVerify; // resolve threadvar once\n-  endtix := 0;\n+  if fClientSide then\n+    endtix := 0\n+  else\n+    endtix := GetTickCount64 + 5000; // entire server handshake\n   repeat\n+    if (endtix <> 0) and\n+       (GetTickCount64 >= endtix) then\n+      raise EOpenSslNetTls.CreateFmt('%s timeout', [ctx]);\n     ERR_clear_error;   // needed on 1.x/3.x - but harmless for OpenSSL 4+\n     prev := peer^;\n     peer^ := self;     // TLS callbacks may be called again",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18281\n+18282",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18281'\r\n+'2.4.18282'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 47,
+          "deletions": 17,
+          "patch": "@@ -832,6 +832,8 @@   TAsyncServer = class(TAsyncConnections)\n     fServer: TCrtSocket; // for proper complex binding (including TLS)\r\n     fMaxPending: integer;\r\n     fMaxConnections: integer;\r\n+    fTlsHandshakeCount: integer;\r\n+    fTlsHandshakeLimit: integer;\r\n     fAccepted: Int64;\r\n     fExecuteState: THttpServerExecuteState;\r\n     fExecuteAcceptOnly: boolean; // W in other thread (POSIX THttpAsyncServer)\r\n@@ -3821,6 +3823,14 @@ constructor TAsyncServer.Create(const aPort: RawUtf8;\n   fProcessName := Join(['=AW:', ProcessName]); // for DoExecute main thread\r\n   inherited Create(OnStart, OnStop, aConnectionClass, ProcessName, aLog,\r\n     aOptions, aThreadPoolCount);\r\n+  fTlsHandshakeLimit := fThreadPoolCount;\r\n+  {$ifndef USE_WINIOCP}\r\n+  if fThreadReadPoll <> nil then\r\n+    dec(fTlsHandshakeLimit); // polling thread is not a processing thread\r\n+  {$endif USE_WINIOCP}\r\n+  fTlsHandshakeLimit := fTlsHandshakeLimit shr 1;\r\n+  if fTlsHandshakeLimit = 0 then\r\n+    fTlsHandshakeLimit := 1;\r\n   // binding will be done in Execute\r\n end;\r\n \r\n@@ -3938,27 +3948,47 @@ destructor TAsyncServer.Destroy;\n \r\n procedure TAsyncServer.OnFirstReadDoTls(Sender: TPollAsyncConnection);\r\n begin\r\n-  // slow TLS processs is done from ProcessRead in a sub-thread\r\n-  if (fServer = nil) or\r\n-     (Sender.fSecure <> nil) then // paranoid\r\n-    EAsyncConnections.RaiseUtf8('Unexpected %.OnFirstReadDoTls', [self]);\r\n-  if not fServer.TLS.Enabled then  // if not already done in WaitStarted()\r\n+  // limit the number of concurrent TLS handshakes\r\n+  if InterlockedIncrement(fTlsHandshakeCount) > fTlsHandshakeLimit then\r\n   begin\r\n-    fGC1.Safe.Lock; // load certificates once from first connected thread\r\n+    InterlockedDecrement(fTlsHandshakeCount);\r\n+    Sender.fSocket.SetLinger(-1); // don't block in close()\r\n+    EAsyncConnections.RaiseUtf8('%.Too many TLS handshakes', [self]);\r\n+  end;\r\n+  try\r\n+    // slow TLS processs is done from ProcessRead in a sub-thread\r\n+    if (fServer = nil) or\r\n+       (Sender.fSecure <> nil) then // paranoid\r\n+      EAsyncConnections.RaiseUtf8('Unexpected %.OnFirstReadDoTls', [self]);\r\n+    if not fServer.TLS.Enabled then // if not already done in WaitStarted()\r\n+    begin\r\n+      fGC1.Safe.Lock; // load certificates once from first connected thread\r\n+      try\r\n+        if not fServer.TLS.Enabled then\r\n+          fServer.DoTlsAfter(cstaBind);\r\n+      finally\r\n+        fGC1.Safe.UnLock;\r\n+      end;\r\n+    end;\r\n+    // both OpenSSL and SChannel can retry on a non-blocking socket\r\n+    if Sender.fSocket.MakeAsync <> nrOk then\r\n+      EAsyncConnections.RaiseUtf8('%.TLS MakeAsync failed', [self]);\r\n+    Sender.fSecure := NewNetTls;\r\n     try\r\n-      if not fServer.TLS.Enabled then\r\n-        fServer.DoTlsAfter(cstaBind);  // validate certificates now\r\n-    finally\r\n-      fGC1.Safe.UnLock;\r\n+      Sender.fSecure.AfterAccept(Sender.fSocket, fServer.TLS, nil, nil);\r\n+    except\r\n+      // ProcessRead will close the socket: don't attempt TLS close_notify\r\n+      if Sender.fSecure <> nil then\r\n+        Sender.fSecure.SocketClosed;\r\n+      Sender.fSocket.SetLinger(-1);\r\n+      raise;\r\n     end;\r\n+    if acoVerboseLog in fOptions then\r\n+      DoLog(sllTrace, 'AfterAccept % %',\r\n+        [Sender.fSocket, Sender.fSecure.GetCipherName], Sender);\r\n+  finally\r\n+    InterlockedDecrement(fTlsHandshakeCount);\r\n   end;\r\n-  // TAsyncServer.Execute made Accept(async=false) if acoEnableTls was set\r\n-  Sender.fSecure := NewNetTls;  // should work since DoTlsAfter() was fine\r\n-  Sender.fSecure.AfterAccept(Sender.fSocket, fServer.TLS, nil, nil);\r\n-  Sender.fSocket.MakeAsync;     // as expected by our asynchronous code\r\n-  if acoVerboseLog in fOptions then\r\n-    DoLog(sllTrace, 'AfterAccept % %',\r\n-      [Sender.fSocket, Sender.fSecure.GetCipherName], Sender);\r\n end;\r\n \r\n procedure TAsyncServer.SetExecuteState(State: THttpServerExecuteState);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.windows.inc",
+          "status": "modified",
+          "additions": 35,
+          "deletions": 6,
+          "patch": "@@ -2372,6 +2372,7 @@ type\n     fAccept: boolean;\r\n     fAcceptFirst: boolean;\r\n     fCredAcquired: boolean; // an outbound SSPI credential is owned by this client\r\n+    fHandshakeDeadline: Int64;\r\n     fClientCertificate: mormot.core.os.security.PCCERT_CONTEXT; // owned duplicate for outbound mTLS\r\n     fServerContext: TSChannelServerContext;\r\n     fServerContextRef: IInterface; // thread-safe shared sever-side credentials\r\n@@ -2381,6 +2382,7 @@ type\n     procedure CheckOK(const ctx: ShortString; res: integer);\r\n       {$ifdef HASINLINE} inline; {$endif}\r\n     procedure ResetState(Socket: TNetSocket);\r\n+    procedure CheckHandshakeDeadline;\r\n     procedure WaitRawRetry(const ctx: ShortString; events: TNetEvents;\r\n       var endtix: Int64; timeout: integer);\r\n     function SendOutput: TNetResult;\r\n@@ -2841,17 +2843,29 @@ begin\n     ESChannelRaiseError(ctx, res);\r\n end;\r\n \r\n+procedure TSChannelNetTls.CheckHandshakeDeadline;\r\n+begin\r\n+  if (fHandshakeDeadline <> 0) and\r\n+     (GetTickCount64 >= fHandshakeDeadline) then\r\n+    raise ESChannel.Create('TLS handshake timeout');\r\n+end;\r\n+\r\n procedure TSChannelNetTls.WaitRawRetry(const ctx: ShortString;\r\n   events: TNetEvents; var endtix: Int64; timeout: integer);\r\n var\r\n   tix: Int64;\r\n begin\r\n   tix := GetTickCount64;\r\n-  if endtix = 0 then\r\n-    endtix := tix + timeout // never loop forever\r\n-  else if tix > endtix then\r\n+  if fHandshakeDeadline <> 0 then\r\n+    endtix := fHandshakeDeadline\r\n+  else if endtix = 0 then\r\n+    endtix := tix + timeout; // never loop forever\r\n+  if tix >= endtix then\r\n     raise ESChannel.CreateFmt('%s timeout', [ctx]);\r\n-  fSocket.WaitFor(100, events);\r\n+  if endtix - tix < 100 then\r\n+    fSocket.WaitFor(integer(endtix - tix), events)\r\n+  else\r\n+    fSocket.WaitFor(100, events);\r\n end;\r\n \r\n function TSChannelNetTls.SendOutput: TNetResult;\r\n@@ -2894,6 +2908,7 @@ begin\n   endtix := 0;\r\n   while len > 0 do\r\n   begin\r\n+    CheckHandshakeDeadline;\r\n     sent := mormot.net.sock.Send(fSocket.Socket, buf, len, MSG_NOSIGNAL);\r\n     if sent > 0 then\r\n     begin\r\n@@ -2926,6 +2941,7 @@ var\n begin\r\n   endtix := 0;\r\n   repeat\r\n+    CheckHandshakeDeadline;\r\n     result := mormot.net.sock.recv(fSocket.Socket, buf, len, 0);\r\n     if result > 0 then\r\n       exit;\r\n@@ -3124,6 +3140,17 @@ procedure TSChannelNetTls.AfterAccept(Socket: TNetSocket;\n   const BoundContext: TNetTlsContext; LastError, CipherName: PRawUtf8);\r\n var\r\n   ctx: TObject;\r\n+\r\n+  procedure InitialHandshake;\r\n+  begin\r\n+    fHandshakeDeadline := GetTickCount64 + 5000;\r\n+    try\r\n+      HandshakeLoop;\r\n+    finally\r\n+      fHandshakeDeadline := 0;\r\n+    end;\r\n+  end;\r\n+\r\n begin\r\n   // prepare execution context\r\n   ResetState(Socket);\r\n@@ -3138,7 +3165,7 @@ begin\n   if not BoundContext.ClientCertificateAuthentication then\r\n   begin\r\n     // preserve the lightweight historical path for ordinary TLS/HTTPS\r\n-    HandshakeLoop;\r\n+    InitialHandshake;\r\n     if CipherName <> nil then\r\n       CipherName^ := GetCipherName;\r\n     exit;\r\n@@ -3148,7 +3175,7 @@ begin\n   ResetNetTlsContext(fAcceptContext);\r\n   fFlags := fFlags or ASC_REQ_MUTUAL_AUTH;\r\n   try\r\n-    HandshakeLoop;\r\n+    InitialHandshake;\r\n     fAcceptContext.CipherName := GetCipherName;\r\n     fServerContext.ValidateClientCertificate(\r\n       Socket, fAcceptContext, @fCtxt, {callafter=}true);\r\n@@ -3248,6 +3275,7 @@ begin\n   // NeedRecv=true for initial handshake - wait for the peer before ISC/ASC\r\n   // NeedRecv=false for SEC_I_RENEGOTIATE/post-handshake processing\r\n   repeat\r\n+    CheckHandshakeDeadline;\r\n     if NeedRecv then\r\n     begin\r\n       EnsureLength(fInput, fInputCount, TLS_IN_MIN, 0);\r\n@@ -3281,6 +3309,7 @@ begin\n     end;\r\n   until (res <> SEC_I_CONTINUE_NEEDED) and\r\n         (res <> SEC_E_INCOMPLETE_MESSAGE);\r\n+  CheckHandshakeDeadline;\r\n   // fInputCount is intentionally NOT reset here\r\n   CheckOK('HandshakeStep', res);\r\n   // on SEC_E_OK, SChannel may return SECBUFFER_EXTRA containing application\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Network",
+        "External libs"
+      ],
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.async",
+        "mormot.net.sock.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "f35089befbfdd1e066de553e07d1d9f48d51f449",
+      "short_sha": "f35089be",
+      "subject": "rest: fix invalid pointer finalization in InCookieSearch",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T19:03:03Z",
+      "url": "https://github.com/synopse/mORMot2/commit/f35089befbfdd1e066de553e07d1d9f48d51f449",
+      "parents": [
+        "5fc0e745da1d44aa9bd563eb35cec82208303e85"
+      ],
+      "stats": {
+        "additions": 3,
+        "deletions": 3,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18280\n+18281",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18280'\r\n+'2.4.18281'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.core.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -4036,7 +4036,7 @@ function TRestUriContext.InCookieSearch(const CookieName: RawUtf8): PHttpCookie;\n begin\r\n   c := InputCookies;\r\n   if c = nil then\r\n-    FastAssignNew(result)\r\n+    result := nil\r\n   else\r\n     result := c^.FindCookie(CookieName, icpSecure in fInputCookiesParsed);\r\n end;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "REST"
+      ],
+      "units": [
+        "mormot.rest.core"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "5fc0e745da1d44aa9bd563eb35cec82208303e85",
+      "short_sha": "5fc0e745",
+      "subject": "rest: fixed server-side secure cookie process",
+      "body": "- as requested by the RFC against best practices needed over TLS",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T19:00:58Z",
+      "url": "https://github.com/synopse/mORMot2/commit/5fc0e745da1d44aa9bd563eb35cec82208303e85",
+      "parents": [
+        "cf414cfaa1da6c62b22a34c6cb05df96dec980f6"
+      ],
+      "stats": {
+        "additions": 114,
+        "deletions": 32,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.text.pas",
+          "status": "modified",
+          "additions": 28,
+          "deletions": 11,
+          "patch": "@@ -2394,18 +2394,17 @@   THttpCookies = record\n     // all the process of this instance, since Cookies[] points to this memory\r\n     procedure ParseServer(Head: PUtf8Char);\r\n     /// retrieve a cookie name/value pair in the internal storage\r\n-    function FindCookie(const CookieName: RawUtf8): PHttpCookie;\r\n-      {$ifdef HASINLINE} inline; {$endif}\r\n+    function FindCookie(const CookieName: RawUtf8; Secured: boolean = false): PHttpCookie;\r\n     /// retrieve a cookie value from its name\r\n     // - should always previously check \"if not ###Parsed then Parse()\"\r\n     function GetCookie(const CookieName: RawUtf8): RawUtf8;\r\n       {$ifdef HASINLINE} inline; {$endif}\r\n     /// retrieve a cookie value from its name\r\n     // - should always previously check \"if not ###Parsed then Parse()\"\r\n     // - consider FindCookie() if you don't really require a transient RawUtf8\r\n-    procedure RetrieveCookie(const CookieName: RawUtf8; var DestValue: RawUtf8);\r\n-      {$ifdef HASINLINE} inline; {$endif}\r\n-    {$ifdef HASINLINE} { Delphi 7 should use GetCookie() or RetrieveCookie() }\r\n+    procedure RetrieveCookie(const CookieName: RawUtf8; var DestValue: RawUtf8;\r\n+      Secured: boolean = false);\r\n+    {$ifdef HASINLINE} inline; { Delphi 7 would use GetCookie/RetrieveCookie }\r\n     /// retrieve an incoming HTTP cookie value\r\n     // - cookie name are case-sensitive\r\n     // - should always previously check \"if not ###Parsed then Parse()\"\r\n@@ -10881,12 +10880,29 @@ procedure THttpCookies.ParseServer(Head: PUtf8Char);\n     DynArrayFakeLength(fCookies, count);\r\n end;\r\n \r\n-function THttpCookies.FindCookie(const CookieName: RawUtf8): PHttpCookie;\r\n+function THttpCookies.FindCookie(const CookieName: RawUtf8; Secured: boolean): PHttpCookie;\r\n+var\r\n+  l: PtrInt;\r\n+  tmp: TSynTempAdder;\r\n begin\r\n   result := nil;\r\n-  if @self <> nil then\r\n-    result := pointer(FindTextBufferPair(\r\n-                pointer(CookieName), length(CookieName), pointer(fCookies)));\r\n+  l := length(CookieName);\r\n+  if (@self = nil) or\r\n+     (fCookies = nil) or\r\n+     (l = 0) then\r\n+    exit;\r\n+  if (not Secured) or\r\n+     StartWithExact(CookieName, '__Secure-') or\r\n+     StartWithExact(CookieName, '__Host-') then\r\n+    result := pointer(FindTextBufferPair(pointer(CookieName), l, pointer(fCookies)))\r\n+  else\r\n+  begin\r\n+    tmp.Init;\r\n+    tmp.AddShort('__Secure-');\r\n+    tmp.Add(pointer(CookieName), l);\r\n+    result := pointer(FindTextBufferPair(tmp.Buffer, tmp.Size, pointer(fCookies)));\r\n+    tmp.Store.Done;\r\n+  end;\r\n end;\r\n \r\n function THttpCookies.GetCookie(const CookieName: RawUtf8): RawUtf8;\r\n@@ -10895,11 +10911,11 @@ function THttpCookies.GetCookie(const CookieName: RawUtf8): RawUtf8;\n end;\r\n \r\n procedure THttpCookies.RetrieveCookie(const CookieName: RawUtf8;\r\n-  var DestValue: RawUtf8);\r\n+  var DestValue: RawUtf8; Secured: boolean);\r\n var\r\n   c: PHttpCookie;\r\n begin\r\n-  c := FindCookie(CookieName);\r\n+  c := FindCookie(CookieName, Secured);\r\n   if c <> nil then\r\n     FastSetString(DestValue, c^.ValueStart, c^.ValueLen)\r\n   else\r\n@@ -10930,6 +10946,7 @@ function CookieFromHeaders(Headers: PUtf8Char; const Name: RawUtf8;\n       until (p = nil) or\r\n             (p^ < ' ');\r\n     end;\r\n+  Value := nil;\r\n   result := 0;\r\n end;\r\n \r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18279\n+18280",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18279'\r\n+'2.4.18280'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.core.pas",
+          "status": "modified",
+          "additions": 23,
+          "deletions": 13,
+          "patch": "@@ -1344,10 +1344,10 @@   TRestUriParams = record\n   TRestUriContext = class\r\n   protected\r\n     fCall: PRestUriParams;\r\n-    fMethod: TUriMethod;                                          // 8-bit\r\n-    fClientKind: TRestClientKind;                                 // 8-bit\r\n-    fCommand: TRestServerUriContextCommand;                       // 8-bit\r\n-    fInputCookiesParsed: (icpNotParsed, icpNone, icpAvailable);   // 8-bit\r\n+    fMethod: TUriMethod;                                              // 8-bit\r\n+    fClientKind: TRestClientKind;                                     // 8-bit\r\n+    fCommand: TRestServerUriContextCommand;                           // 8-bit\r\n+    fInputCookiesParsed: set of (icpParsed, icpAvailable, icpSecure); // 8-bit\r\n     fInputContentType: RawUtf8;\r\n     fInHeaderLastName: RawUtf8;\r\n     fInHeaderLastValue: RawUtf8;\r\n@@ -1423,7 +1423,6 @@   TRestUriContext = class\n     /// retrieve a cookie name/value pair in the internal storage\r\n     // - cookie name are case-sensitive\r\n     function InCookieSearch(const CookieName: RawUtf8): PHttpCookie;\r\n-      {$ifdef HASINLINE} inline; {$endif}\r\n     /// low-level raw cookie value as set by OutCookie[] to be sent as response\r\n     // - if not void, TRestServer.Uri() will define a new 'set-cookie: ...'\r\n     // header in Call^.OutHead to be stored on the HTTP client\r\n@@ -3999,36 +3998,47 @@ function TRestUriContext.InputCookiesParse: PHttpCookies;\n   p: PUtf8Char;\r\n begin\r\n   result := nil;\r\n-  fInputCookiesParsed := icpNone;\r\n+  include(fInputCookiesParsed, icpParsed);\r\n   p := FindNameValue(pointer(fCall^.InHead), 'COOKIE: ');\r\n   if p = nil then\r\n     exit;\r\n   fInputCookies.ParseServer(p - 8);\r\n   if fInputCookies.Cookies = nil then\r\n     exit;\r\n-  fInputCookiesParsed := icpAvailable;\r\n+  include(fInputCookiesParsed, icpAvailable);\r\n   result := @fInputCookies;\r\n end;\r\n \r\n function TRestUriContext.InputCookies: PHttpCookies;\r\n begin\r\n   result := nil; // most common case\r\n-  if (self <> nil) and\r\n-     (fInputCookiesParsed <> icpNone) then\r\n-    if fInputCookiesParsed = icpAvailable then\r\n+  if self <> nil then\r\n+    if icpAvailable in fInputCookiesParsed then\r\n       result := @fInputCookies\r\n-    else\r\n+    else if not (icpParsed in fInputCookiesParsed) then\r\n       result := InputCookiesParse;\r\n end;\r\n \r\n function TRestUriContext.GetInCookie(const CookieName: RawUtf8): RawUtf8;\r\n+var\r\n+  c: PHttpCookies;\r\n begin\r\n-  InputCookies^.RetrieveCookie(CookieName, result);\r\n+  c := InputCookies;\r\n+  if c = nil then\r\n+    FastAssignNew(result)\r\n+  else\r\n+    c^.RetrieveCookie(CookieName, result, icpSecure in fInputCookiesParsed);\r\n end;\r\n \r\n function TRestUriContext.InCookieSearch(const CookieName: RawUtf8): PHttpCookie;\r\n+var\r\n+  c: PHttpCookies;\r\n begin\r\n-  result := InputCookies^.FindCookie(CookieName);\r\n+  c := InputCookies;\r\n+  if c = nil then\r\n+    FastAssignNew(result)\r\n+  else\r\n+    result := c^.FindCookie(CookieName, icpSecure in fInputCookiesParsed);\r\n end;\r\n \r\n procedure TRestUriContext.SetOutSetCookie(const aOutSetCookie: RawUtf8);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.server.pas",
+          "status": "modified",
+          "additions": 16,
+          "deletions": 4,
+          "patch": "@@ -1630,7 +1630,10 @@   TRestRouter = class(TSynPersistent)\n   // this could be a good option if you don't trust your clients\r\n   // - rsoSessionInConnectionOpaque uses LowLevelConnectionOpaque^.ValueInternal\r\n   // to store the current TAuthSession - could be used with a lot of sessions\r\n-  // - rsoCookieSecure will add the \"Secure\" directive in the cookie content\r\n+  // - rsoCookieSecure will enforce the \"__Secure-\" cookie name prefix and\r\n+  // \"Secure\" attribute, unless an explicit \"__Secure-\" or \"__Host-\" name is\r\n+  // supplied; incoming cookies are looked up using the corresponding exact\r\n+  // prefixed name, without fallback\r\n   // - rsoNoUnknownUserResponse returns \"Invalid password\" instead of \"Unknown\r\n   // User\" message to avoid client fuzzing about valid User names\r\n   // - rsoPerConnectionNonce will generate a server nonce specific to each\r\n@@ -2901,6 +2904,10 @@ procedure TRestServerUriContext.Prepare(aServer: TRestServer;\n     aCall.InBodyType(fInputContentType, {guessjsonifnone=}false);\r\n   fPlainUrl := pointer(aCall.Url);\r\n   fServer := aServer;\r\n+  fInputCookiesParsed := [];\r\n+  if (aServer <> nil) and\r\n+     (rsoCookieSecure in aServer.fOptions) then\r\n+    include(fInputCookiesParsed, icpSecure);\r\n   fThreadServer := PerThreadRunningContextAddress; // threadvar access once\r\n   fThreadServer^.Request := self;\r\n   fMethodIndex := -1;\r\n@@ -2926,9 +2933,14 @@ procedure TRestServerUriContext.SetOutSetCookie(const aOutSetCookie: RawUtf8);\n   if StrPosI('; PATH=', pointer(fOutSetCookie)) = nil then\r\n     fOutSetCookie := FormatUtf8('%; Path=/%%', [fOutSetCookie, Server.fModel.Root,\r\n       HTTPONLY[rsoCookieHttpOnlyFlagDisable in Server.fOptions]]);\r\n-  if (rsoCookieSecure in Server.fOptions) and\r\n-     (StrPosI('; SECURE', pointer(fOutSetCookie)) = nil) then\r\n-    fOutSetCookie := FormatUtf8('__Secure-%; Secure', [fOutSetCookie]);\r\n+  if icpSecure in fInputCookiesParsed then // = rsoCookieSecure\r\n+  begin\r\n+    if not (StartWithExact(fOutSetCookie, '__Secure-') or\r\n+            StartWithExact(fOutSetCookie, '__Host-')) then\r\n+      Prepend(fOutSetCookie, ['__Secure-']);\r\n+    if StrPosI('; SECURE', pointer(fOutSetCookie)) = nil then\r\n+      Append(fOutSetCookie, '; Secure');\r\n+  end;\r\n end;\r\n \r\n procedure TRestServerUriContext.OutHeadFromCookie;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 45,
+          "deletions": 2,
+          "patch": "@@ -6746,9 +6746,52 @@ procedure TNetworkProtocols.HTTP;\n   CheckEqual(CookieFromHeaders(HDR4, 'name 2'), 'value 2');\r\n   CheckEqual(CookieFromHeaders(HDR4, 'name3'), 'value3');\r\n   hc.ParseServer('Cookie: other=1; __Secure-probe=abc'#13#10);\r\n-  CheckEqual(hc.GetCookie('probe'), 'abc');\r\n+  CheckEqual(hc.GetCookie('probe'), '');\r\n+  hc.RetrieveCookie('probe', s, {secured=}false);\r\n+  CheckEqual(s, '');\r\n+  hc.RetrieveCookie('probe', s, {secured=}true);\r\n+  CheckEqual(s, 'abc');\r\n   CheckEqual(CookieFromHeaders(\r\n-    'Cookie: other=1; __Secure-probe=abc'#13#10, 'probe'), 'abc');\r\n+    'Cookie: other=1; probe=abc'#13#10, 'probe'), 'abc');\r\n+  FastAssignNew(s);\r\n+  CheckEqual(s, '');\r\n+  s := CookieFromHeaders('Cookie: other=1; __Secure-probe=abc'#13#10,\r\n+    '__Secure-probe');\r\n+  CheckEqual(s, 'abc');\r\n+  // secure cookie lookup must never fall back to a plain cookie\r\n+  hc.ParseServer('Cookie: probe=plain'#13#10);\r\n+  hc.RetrieveCookie('probe', s, {secured=}true);\r\n+  CheckEqual(s, '');\r\n+  CheckEqual(hc.GetCookie('probe'), 'plain');\r\n+  // preserve cookie names, regardless of pair ordering\r\n+  hc.ParseServer('Cookie: probe=plain; __Secure-probe=abc'#13#10);\r\n+  CheckEqual(hc.GetCookie('probe'), 'plain');\r\n+  CheckEqual(hc.GetCookie('__Secure-probe'), 'abc');\r\n+  hc.RetrieveCookie('probe', s, {secured=}true);\r\n+  CheckEqual(s, 'abc');\r\n+  hc.ParseServer('Cookie: __Secure-probe=abc; probe=plain'#13#10);\r\n+  hc.RetrieveCookie('probe', s, {secured=}true);\r\n+  CheckEqual(s, 'abc');\r\n+  // cookie names are case-sensitive\r\n+  hc.ParseServer('Cookie: __secure-probe=abc'#13#10);\r\n+  hc.RetrieveCookie('probe', s, {secured=}true);\r\n+  CheckEqual(s, '');\r\n+  CheckEqual(hc.GetCookie('__secure-probe'), 'abc');\r\n+  // never alias __Secure-__Host- to __Host-\r\n+  hc.ParseServer('Cookie: __Secure-__Host-probe=abc'#13#10);\r\n+  Check(hc.FindCookie('__Host-probe', true) = nil);\r\n+  CheckEqual(hc.GetCookie('__Secure-__Host-probe'), 'abc');\r\n+  // explicitly prefixed names\r\n+  hc.ParseServer('Cookie: __Host-probe=abc'#13#10);\r\n+  hc.RetrieveCookie('__Host-probe', s, {secured=}true);\r\n+  CheckEqual(s, 'abc');\r\n+  // CookieFromHeaders must use the exact wire name\r\n+  CheckEqual(CookieFromHeaders(\r\n+    'Cookie: __Secure-probe=abc'#13#10, 'probe'), '');\r\n+  CheckEqual(CookieFromHeaders(\r\n+    'Cookie: __Secure-probe=abc'#13#10, '__Secure-probe'), 'abc');\r\n+  CheckEqual(CookieFromHeaders(\r\n+    'Cookie: __Secure-__Host-probe=abc'#13#10, '__Host-probe'), '');\r\n   // validate HttpRequestLength() and HttpRequestHash()\r\n   h := HttpRequestLength(\r\n     'Content-Length: 100'#13#10'content-range: bytes 100-199/3083'#13#10, @l);\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "REST",
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.text",
+        "mormot.rest.core",
+        "mormot.rest.server"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "cf414cfaa1da6c62b22a34c6cb05df96dec980f6",
+      "short_sha": "cf414cfa",
+      "subject": "core: don't trim __SECURE- prefix during cookies parsing",
+      "body": "- for both THttpCookies.ParseServer and CookieFromHeaders()",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T16:11:02Z",
+      "url": "https://github.com/synopse/mORMot2/commit/cf414cfaa1da6c62b22a34c6cb05df96dec980f6",
+      "parents": [
+        "d22c98e42b367897c2e70faaad75aefaca4d59a7"
+      ],
+      "stats": {
+        "additions": 4,
+        "deletions": 8,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.text.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 6,
+          "patch": "@@ -10863,8 +10863,6 @@ procedure THttpCookies.ParseServer(Head: PUtf8Char);\n     // parse each line pairs\r\n     repeat\r\n       p := GotoNextNotSpace(p);\r\n-      if IdemPChar(p, '__SECURE-') then\r\n-        inc(p, 9); // e.g. if rsoCookieSecure is in Server.Options\r\n       new.NameLen := GetNextItemTrimedLineBuffer(p, '=', new.NameStart);\r\n       new.ValueLen := GetNextItemTrimedLineBuffer(p, ';', new.ValueStart);\r\n       if (new.NameLen = 0) or\r\n@@ -10923,8 +10921,6 @@ function CookieFromHeaders(Headers: PUtf8Char; const Name: RawUtf8;\n       Headers := GotoNextLine(p + plen);\r\n       repeat\r\n         p := GotoNextNotSpace(p);\r\n-        if IdemPChar(p, '__SECURE-') then\r\n-          inc(p, 9);\r\n         l := GetNextItemTrimedLineBuffer(p, '=', n);\r\n         result := GetNextItemTrimedLineBuffer(p, ';', Value);\r\n         if (l = length(Name)) and\r\n@@ -10939,10 +10935,10 @@ function CookieFromHeaders(Headers: PUtf8Char; const Name: RawUtf8;\n \r\n function CookieFromHeaders(Headers: PUtf8Char; const Name: RawUtf8): RawUtf8;\r\n var\r\n-  l: integer;\r\n+  l: PtrInt;\r\n   v: PUtf8Char;\r\n begin\r\n-  l := CookieFromHeaders(Headers, Name, v);\r\n+  l := CookieFromHeaders(Headers, Name, v); // in two steps\r\n   FastSetString(result, v, l);\r\n end;\r\n \r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18278\n+18279",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18278'\r\n+'2.4.18279'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.text"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "d22c98e42b367897c2e70faaad75aefaca4d59a7",
+      "short_sha": "d22c98e4",
+      "subject": "ui: follow-up of #850 with more pdf font generation fixes",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T16:04:26Z",
+      "url": "https://github.com/synopse/mORMot2/commit/d22c98e42b367897c2e70faaad75aefaca4d59a7",
+      "parents": [
+        "ebd275a014d5fe9bfa8f5854bc8db58d19618e89"
+      ],
+      "stats": {
+        "additions": 168,
+        "deletions": 59,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18277\n+18278",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18277'\r\n+'2.4.18278'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/ui/mormot.ui.pdf.pas",
+          "status": "modified",
+          "additions": 141,
+          "deletions": 52,
+          "patch": "@@ -6090,6 +6090,57 @@ constructor TPdfFontType1.Create(AXref: TPdfXref; const AName: PdfString;\n \r\n { TPdfTtf }\r\n \r\n+// load the design metrics of the currently selected font, with table bounds\r\n+function GetTtfHorizontalMetrics(DC: HDC; var HeadData, HheaData,\r\n+  HmtxData: TWordDynArray; out EmSquare, Metrics, GlyphCount: cardinal): boolean;\r\n+var\r\n+  maxp: TWordDynArray;\r\n+  len: cardinal;\r\n+begin\r\n+  result := false;\r\n+  if GetTtfData(DC, 'head', HeadData, @len) = nil then\r\n+    exit;\r\n+  if len < SizeOf(TCmapHEAD) then\r\n+    exit;\r\n+  EmSquare := HeadData[9]; // head.unitsPerEm, byte offset 18\r\n+  if (EmSquare < 16) or\r\n+     (EmSquare > 16384) then\r\n+    exit;\r\n+  if GetTtfData(DC, 'hhea', HheaData, @len) = nil then\r\n+    exit;\r\n+  if len < SizeOf(TCmapHHEA) then\r\n+    exit;\r\n+  Metrics := HheaData[17]; // hhea.numberOfHMetrics, byte offset 34\r\n+  if GetTtfData(DC, 'maxp', maxp, @len) = nil then\r\n+    exit;\r\n+  if len < 6 then\r\n+    exit;\r\n+  GlyphCount := maxp[2]; // maxp.numGlyphs, byte offset 4\r\n+  if (Metrics = 0) or\r\n+     (Metrics > GlyphCount) then\r\n+    exit;\r\n+  if GetTtfData(DC, 'hmtx', HmtxData, @len) = nil then\r\n+    exit;\r\n+  result := len >= Metrics * 4 + (GlyphCount - Metrics) * 2;\r\n+end;\r\n+\r\n+// scale to the nearest PDF glyph space unit (not just for power-of-two em)\r\n+function TtfWidth1000(Advance, EmSquare: cardinal): cardinal;\r\n+  {$ifdef HASINLINE}inline;{$endif}\r\n+begin\r\n+  result := (Advance * 1000 + EmSquare shr 1) div EmSquare;\r\n+end;\r\n+\r\n+// the last longHorMetric also supplies the advance for all following glyphs\r\n+function TtfGlyphWidth(const Hmtx: TWordDynArray; Glyph, Metrics,\r\n+  EmSquare: cardinal): cardinal;\r\n+  {$ifdef HASINLINE}inline;{$endif}\r\n+begin\r\n+  if Glyph >= Metrics then\r\n+    Glyph := Metrics - 1;\r\n+  result := TtfWidth1000(Hmtx[Glyph * 2], EmSquare);\r\n+end;\r\n+\r\n constructor TPdfTtf.Create(aUnicodeTtf: TPdfFontTrueType);\r\n var\r\n   P: pointer;\r\n@@ -6099,8 +6150,7 @@ constructor TPdfTtf.Create(aUnicodeTtf: TPdfFontTrueType);\n   off, len: cardinal;\r\n   glyph: integer;\r\n   delta, offs: PtrInt;\r\n-  W, numOfLongHorMetrics: word;\r\n-  unitShr: cardinal;\r\n+  em, metrics, glyphCount, w: cardinal;\r\n begin\r\n   // retrieve the 'cmap' (character code mapping) table\r\n   // see http://developer.apple.com/fonts/TTRefMan/RM06/Chap6cmap.html\r\n@@ -6153,15 +6203,11 @@ constructor TPdfTtf.Create(aUnicodeTtf: TPdfFontTrueType);\n   end;\r\n   // 'head', 'hmtx' (horizontal metrics) and 'hhea' (Horizontal Header) tables\r\n   // see http://developer.apple.com/fonts/TTRefMan/RM06/Chap6hmtx.html\r\n-  head := GetTtfData(aUnicodeTtf.fDoc.fDC, 'head', fhead);\r\n-  if head = nil then\r\n-    exit;\r\n-  P := GetTtfData(aUnicodeTtf.fDoc.fDC, 'hmtx', fhmtx);\r\n-  if P = nil then\r\n-    exit;\r\n-  hhea := GetTtfData(aUnicodeTtf.fDoc.fDC, 'hhea', fhhea);\r\n-  if hhea = nil then\r\n+  if not GetTtfHorizontalMetrics(aUnicodeTtf.fDoc.fDC, fhead, fhhea,\r\n+       fhmtx, em, metrics, glyphCount) then\r\n     exit;\r\n+  head := pointer(fhead);\r\n+  hhea := pointer(fhhea);\r\n   // fill aUnicodeTtf.fUsedWide[] and aUnicodeTtf.fUsedWideChar data\r\n   n := fmt4^.segCountX2 shr 1;\r\n   with aUnicodeTtf.fUsedWideChar do\r\n@@ -6200,33 +6246,16 @@ constructor TPdfTtf.Create(aUnicodeTtf: TPdfFontTrueType);\n       inc(ndx);\r\n     end;\r\n   end;\r\n-  // UnitsPerEm range is from 16 to 16384. This value should be a power of 2.\r\n-  // (from http://www.microsoft.com/typography/OTSPEC/head.htm)\r\n-  unitShr := 0; // fastest integer div for width calculating\r\n-  for i := 14 downto 4 do\r\n-    if GetBitPtr(@head^.UnitsPerEm, i) then\r\n-    begin\r\n-      unitShr := i;\r\n-      break;\r\n-    end;\r\n-  if unitShr <> 0 then\r\n-  begin\r\n-    W := (cardinal(fhmtx[0]) * 1000) shr unitShr;\r\n-    if aUnicodeTtf.FixedWidth then\r\n-      for i := 0 to aUnicodeTtf.fUsedWideChar.Count - 1 do\r\n-        aUnicodeTtf.fUsedWide[i].Width := W\r\n-    else\r\n-    begin\r\n-      numOfLongHorMetrics := fhhea[17];\r\n-      for i := 0 to aUnicodeTtf.fUsedWideChar.Count - 1 do\r\n-        with aUnicod\n... [truncated, 5592 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.ui.pdf.pas",
+          "status": "modified",
+          "additions": 25,
+          "deletions": 5,
+          "patch": "@@ -4570,18 +4570,38 @@ procedure TTestUiPdf.PdfA1XrefTable;\n \r\n procedure TTestUiPdf.WinAnsiUnhintedWidths;\r\n var\r\n-  pdf: TPdfDocument;\r\n+  pdf: TPdfDocumentAccess;\r\n+  s: RawByteString;\r\n+  verdana: boolean;\r\n begin\r\n   // GDI hints its widths at lfHeight=-1000: Verdana \"i\" and \"l\" were 272, but\r\n   // the hmtx table of the embedded font says 274 (PDF/A 6.2.11.5)\r\n-  pdf := TPdfDocument.Create;\r\n+  pdf := TPdfDocumentAccess.Create(false, 1252, pdfa3B);\r\n   try\r\n+    pdf.GeneratePdf15File := false;\r\n+    pdf.CompressionMethod := cmNone;\r\n+    pdf.StandardFontsReplace := false;\r\n     pdf.AddPage;\r\n-    pdf.Canvas.SetFont('Verdana', 1000, []);\r\n-    CheckSame(pdf.Canvas.TextWidth('i'), 274, 1E-3, 'Verdana i');\r\n-    CheckSame(pdf.Canvas.TextWidth('l'), 274, 1E-3, 'Verdana l');\r\n+    verdana := pdf.GetTrueTypeFontIndex('Verdana') >= 0;\r\n+    if verdana then\r\n+    begin\r\n+      pdf.Canvas.SetFont('Verdana', 1000, []);\r\n+      CheckSame(pdf.Canvas.TextWidth('i'), 274, 1E-3, 'Verdana i');\r\n+      CheckSame(pdf.Canvas.TextWidth('l'), 274, 1E-3, 'Verdana l');\r\n+      pdf.Canvas.SetFont('Verdana', 12, []);\r\n+      pdf.Canvas.TextOut(20, 700, 'il');\r\n+    end\r\n+    else\r\n+      Check(true, 'Verdana not installed');\r\n     pdf.Canvas.SetFont('Arial', 1000, []);\r\n     CheckSame(pdf.Canvas.TextWidth('i'), 222, 1E-3, 'Arial i unchanged');\r\n+    pdf.Canvas.SetFont('Arial', 12, []);\r\n+    pdf.Canvas.TextOut(20, 680, 'i');\r\n+    s := SavedPdf(pdf);\r\n+    if verdana then\r\n+      Check(PosEx('/Widths [274 0 0 274 ]', s) > 0, 'Verdana PDF widths');\r\n+    Check(PosEx('/Widths [222 ]', s) > 0, 'Arial PDF widths');\r\n+    Check(PosEx('/FontFile2 ', s) > 0, 'embedded TrueType font');\r\n   finally\r\n     pdf.Free;\r\n   end;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "UI",
+        "Tests"
+      ],
+      "units": [
+        "mormot.ui.pdf"
+      ],
+      "pr": 850,
+      "is_merge": false
+    },
+    {
+      "sha": "ebd275a014d5fe9bfa8f5854bc8db58d19618e89",
+      "short_sha": "ebd275a0",
+      "subject": "test: proper use of RawUtf8OfChar() where possible",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T15:53:02Z",
+      "url": "https://github.com/synopse/mORMot2/commit/ebd275a014d5fe9bfa8f5854bc8db58d19618e89",
+      "parents": [
+        "9af843080f5590fba8449af7740d36eb6c1bada9"
+      ],
+      "stats": {
+        "additions": 14,
+        "deletions": 14,
+        "files": 5
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.unicode.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 2,
+          "patch": "@@ -2259,7 +2259,7 @@ function StringReplaceChars(const Source: RawUtf8; OldChar, NewChar: AnsiChar):\n function StringReplaceTabs(const Source, TabText: RawUtf8): RawUtf8;\r\n \r\n /// UTF-8 dedicated (and faster) alternative to StringOfChar((Ch,Count))\r\n-function RawUtf8OfChar(Ch: AnsiChar; Count: integer): RawUtf8;\r\n+function RawUtf8OfChar(Ch: AnsiChar; Count: PtrInt): RawUtf8;\r\n \r\n /// format a text content with SQL/pascal-like quotes\r\n // - this function implements what is specified in the official SQLite3\r\n@@ -9307,7 +9307,7 @@ function StringReplaceTabs(const Source, TabText: RawUtf8): RawUtf8;\n     FastSetString(result, len + n * pred(ttl)), pointer(TabText), ttl);\r\n end;\r\n \r\n-function RawUtf8OfChar(Ch: AnsiChar; Count: integer): RawUtf8;\r\n+function RawUtf8OfChar(Ch: AnsiChar; Count: PtrInt): RawUtf8;\r\n begin\r\n   if Count <= 0 then\r\n     FastAssignNew(result)\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18274\n+18277",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18274'\r\n+'2.4.18277'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/tools/logview/mormot.tools.logview.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 3,
+          "patch": "@@ -1032,7 +1032,7 @@ procedure TMainLogView.BtnStatsClick(Sender: TObject);\n   f: TForm;\r\n   s, ostext: string;\r\n   counts: array[TSynLogLevel] of integer;\r\n-  i: integer;\r\n+  i: PtrInt;\r\n   p: PUtf8Char;\r\n   feat, line, name, value: RawUtf8;\r\n   intel: TIntelCpuFeatures;\r\n@@ -1090,8 +1090,8 @@ procedure TMainLogView.BtnStatsClick(Sender: TObject);\n       for i := 0 to Count - 1 do\r\n         inc(counts[EventLevel[i]]);\r\n       for i := 0 to EventsList.Count - 1 do\r\n-        s := s + EventsList.Items[i] + ': ' + IntToStr(counts[TSynLogLevel(\r\n-          PtrInt(EventsList.Items.Objects[i]))]) + #13#10;\r\n+        s := s + EventsList.Items[i] + ': ' +\r\n+          IntToStr(counts[TSynLogLevel(PtrInt(EventsList.Items.Objects[i]))]) + #13#10;\r\n       p := pointer(Headers);\r\n       while (p <> nil) and\r\n             (p^ <> #0) do\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -7244,7 +7244,7 @@ procedure TTestCoreBase.NumericalConversionsSlow(Sender: TObject);\n   CheckJsonDoubleBits('-92233720368547758.08', QWord($C3747AE147AE147B));\r\n   CheckJsonDoubleBits('-9223372036854775.808', QWord($C340624DD2F1A9FC));\r\n   CheckJsonDoubleBits('-9223372036854775808.0', QWord($C3E0000000000000));\r\n-  s := '0.' + RawUtf8(StringOfChar('0', 324));\r\n+  s := '0.' + RawUtf8OfChar('0', 324);\r\n   Check(GetNumericVariantFromJson(pointer(s), TVarData(vj), false) = PUtf8Char(pointer(s)) + length(s));\r\n   CheckEqual(TVarData(vj).VType, varInteger);\r\n   CheckEqual(TVarData(vj).VInteger, 0);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.data.pas",
+          "status": "modified",
+          "additions": 5,
+          "deletions": 5,
+          "patch": "@@ -11690,7 +11690,7 @@ procedure TTestCoreProcess._Tables;\n     s, md, info: RawUtf8;\n   begin\n     // cross the writer buffer, then reuse it for a much shorter child table\n-    s := RawUtf8(StringOfChar('x', 20000));\n+    s := RawUtf8OfChar('x', 20000);\n     doc := _ObjFast(['text', s + ',\"' + s,\n       'child', _ArrFast(['tiny'])]);\n     Check(VariantToCsv(doc, csv, info) = tbrSuccess);\n@@ -11791,7 +11791,7 @@ procedure TTestCoreProcess._Tables;\n     vd.VInt64 := -1;\n     OneScalar(v, '18446744073709551615');\n     // plain RawUtf8 cells keep their source reference through the callback\n-    s := RawUtf8(StringOfChar('a', 128)) + RawBytes([$c3, $a9, $e4, $b8, $ad]);\n+    s := RawUtf8OfChar('a', 128) + RawBytes([$c3, $a9, $e4, $b8, $ad]);\n     RawUtf8ToVariant(s, v);\n     CheckEqual(vd.VType, varString);\n     if OneScalar(v, s) then\n@@ -11857,8 +11857,8 @@ procedure TTestCoreProcess._Tables;\n     name, encoded, info: RawUtf8;\n   begin\n     // long escaped names and bounded schema diagnostics\n-    name := RawUtf8(StringOfChar('n', 5000)) + '.x';\n-    encoded := RawUtf8(StringOfChar('n', 5000)) + '\\.x';\n+    name := RawUtf8OfChar('n', 5000) + '.x';\n+    encoded := RawUtf8OfChar('n', 5000) + '\\.x';\n     doc := _ObjFast([name, 1]);\n     Check(VariantToCsv(doc, csv, info) = tbrSuccess);\n     if Check(length(csv) = 1) then\n@@ -13481,7 +13481,7 @@ procedure TTestCoreCompression.ZipFormat(Sender: TObject);\n       if deflated then\n       begin\n         method := 8;\n-        data := RawUtf8(StringOfChar('A', 4096));\n+        data := RawUtf8OfChar('A', 4096);\n         SetLength(compressed, SizeOf(DEFLATED_BYTES));\n         MoveFast(DEFLATED_BYTES, pointer(compressed)^, SizeOf(DEFLATED_BYTES));\n       end",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1646,7 +1646,7 @@ function TNetworkProtocols.DoShutdownRequest(\n begin\r\n   LockedInc32(@shutdownrequests);\r\n   if Ctxt.Url = '/large' then\r\n-    Ctxt.OutContent := RawUtf8(StringOfChar('x', 16 shl 20))\r\n+    Ctxt.OutContent := RawUtf8OfChar('x', 16 shl 20) // 16MB\r\n   else if Ctxt.Url = '/slow' then\r\n   begin\r\n     // keep the only processing thread busy until the server is shut down\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "tests",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests",
+        "Core",
+        "Tools"
+      ],
+      "units": [
+        "mormot.core.unicode",
+        "mormot.tools.logview"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "9af843080f5590fba8449af7740d36eb6c1bada9",
+      "short_sha": "9af84308",
+      "subject": "Merge pull request #850 from tobfel/fix/pdf-winansi-unhinted-widths",
+      "body": "ui: pdf - unhinted WinAnsi glyph widths for PDF/A",
+      "author": "ab",
+      "date": "2026-12-01T15:50:43Z",
+      "url": "https://github.com/synopse/mORMot2/commit/9af843080f5590fba8449af7740d36eb6c1bada9",
+      "parents": [
+        "b7e1a9a83d95ba9a5bbb8971ebcfee867baf627b",
+        "0fa2a16378ad3843e6e8fc9a32d89faa51b0f0f7"
+      ],
+      "stats": {
+        "additions": 65,
+        "deletions": 1,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/ui/mormot.ui.pdf.pas",
+          "status": "modified",
+          "additions": 45,
+          "deletions": 1,
+          "patch": "@@ -6333,6 +6333,49 @@ function TPdfFontTrueType.GetAndMarkGlyphAsUsed(aGlyph: word): word;\n       end;\r\n end;\r\n \r\n+// GDI widths at lfHeight=-1000 are hinted (e.g. Verdana \"i\" = 272 instead of\r\n+// 274 from its hmtx table), but PDF/A 6.2.11.5 requires the /Widths to match\r\n+// the embedded font program: measure at the em size (1 font unit = 1 pixel,\r\n+// nothing for hinting to round) and scale each advance to 1/1000 em into abcB\r\n+// - returns false if the caller should use the GDI widths at lfHeight=-1000\r\n+function GetCharAbcWidthsUnhinted(DC: HDC; const LogFont: TLogFontW;\r\n+  EmSquare: cardinal; var W: array of TABC): boolean;\r\n+var\r\n+  lf: TLogFontW;\r\n+  font, old: HFONT;\r\n+  p: PABC;\r\n+  i: PtrInt;\r\n+begin\r\n+  result := false;\r\n+  if (EmSquare = 0) or\r\n+     (EmSquare = 1000) then\r\n+    exit; // no TrueType metrics, or the widths are already font units\r\n+  lf := LogFont;\r\n+  lf.lfHeight := -integer(EmSquare);\r\n+  {$ifdef FPC}\r\n+  font := CreateFontIndirectW(@lf);\r\n+  {$else}\r\n+  font := CreateFontIndirectW(lf);\r\n+  {$endif FPC}\r\n+  if font = 0 then\r\n+    exit;\r\n+  old := SelectObject(DC, font);\r\n+  result := GetCharABCWidthsA(DC, 32, 31 + length(W), W[0]);\r\n+  SelectObject(DC, old);\r\n+  DeleteObject(font);\r\n+  if not result then\r\n+    exit;\r\n+  p := @W[0];\r\n+  for i := 0 to high(W) do\r\n+  begin\r\n+    p^.abcB := (cardinal(p^.abcA + integer(p^.abcB) + p^.abcC) * 1000 +\r\n+      EmSquare shr 1) div EmSquare;\r\n+    p^.abcA := 0;\r\n+    p^.abcC := 0;\r\n+    inc(p);\r\n+  end;\r\n+end;\r\n+\r\n constructor TPdfFontTrueType.Create(ADoc: TPdfDocument; AFontIndex: integer;\r\n   AStyle: TPdfFontStyles; const ALogFont: TLogFontW; AWinAnsiFont: TPdfFontTrueType);\r\n var\r\n@@ -6396,7 +6439,8 @@ constructor TPdfFontTrueType.Create(ADoc: TPdfDocument; AFontIndex: integer;\n     GetOutlineTextMetrics(fDoc.fDC, SizeOf(fOTM), @fOTM);\r\n     GetMem(fWinAnsiWidth, SizeOf(fWinAnsiWidth^));\r\n     SetLength(W, 224);\r\n-    GetCharABCWidthsA(fDoc.fDC, 32, 255, W[0]);\r\n+    if not GetCharAbcWidthsUnhinted(fDoc.fDC, ALogFont, fOTM.otmEMSquare, W) then\r\n+      GetCharABCWidthsA(fDoc.fDC, 32, 255, W[0]);\r\n     with W[0] do\r\n       fDefaultWidth := cardinal(abcA + integer(abcB) + abcC);\r\n     if fM.tmPitchAndFamily and TMPF_FIXED_PITCH = 0 then\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.ui.pdf.pas",
+          "status": "modified",
+          "additions": 20,
+          "deletions": 0,
+          "patch": "@@ -85,6 +85,7 @@   TTestUiPdf = class(TSynTestCase)\n     procedure Pdf20File;\r\n     procedure VersionAfterHeader;\r\n     procedure PdfA1XrefTable;\r\n+    procedure WinAnsiUnhintedWidths;\r\n   end;\r\n \r\n implementation\r\n@@ -4567,6 +4568,25 @@ procedure TTestUiPdf.PdfA1XrefTable;\n   Check(PosEx('/XRef', s) > 0, 'GeneratePdf15File: an xref stream');\r\n end;\r\n \r\n+procedure TTestUiPdf.WinAnsiUnhintedWidths;\r\n+var\r\n+  pdf: TPdfDocument;\r\n+begin\r\n+  // GDI hints its widths at lfHeight=-1000: Verdana \"i\" and \"l\" were 272, but\r\n+  // the hmtx table of the embedded font says 274 (PDF/A 6.2.11.5)\r\n+  pdf := TPdfDocument.Create;\r\n+  try\r\n+    pdf.AddPage;\r\n+    pdf.Canvas.SetFont('Verdana', 1000, []);\r\n+    CheckSame(pdf.Canvas.TextWidth('i'), 274, 1E-3, 'Verdana i');\r\n+    CheckSame(pdf.Canvas.TextWidth('l'), 274, 1E-3, 'Verdana l');\r\n+    pdf.Canvas.SetFont('Arial', 1000, []);\r\n+    CheckSame(pdf.Canvas.TextWidth('i'), 222, 1E-3, 'Arial i unchanged');\r\n+  finally\r\n+    pdf.Free;\r\n+  end;\r\n+end;\r\n+\r\n {$else}\r\n \r\n implementation // void unit\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests",
+        "UI"
+      ],
+      "units": [
+        "mormot.ui.pdf"
+      ],
+      "pr": 850,
+      "is_merge": true
+    },
+    {
+      "sha": "b7e1a9a83d95ba9a5bbb8971ebcfee867baf627b",
+      "short_sha": "b7e1a9a8",
+      "subject": "test: cover zip64 data descriptors",
+      "body": "- as #844 fix",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T13:24:06Z",
+      "url": "https://github.com/synopse/mORMot2/commit/b7e1a9a83d95ba9a5bbb8971ebcfee867baf627b",
+      "parents": [
+        "6512280345c0527b4f34bcf3debaf31be7f17519"
+      ],
+      "stats": {
+        "additions": 216,
+        "deletions": 5,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18273\n+18274",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18273'\r\n+'2.4.18274'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.data.pas",
+          "status": "modified",
+          "additions": 211,
+          "deletions": 0,
+          "patch": "@@ -13337,6 +13337,7 @@ procedure TTestCoreCompression.ZipFormat(Sender: TObject);\n     i: PtrInt;\n     p: PAnsiChar;\n     tmp: TTemp512;\n+    info: TFileInfoFull;\n   begin\n     p := @tmp;\n     for i := 0 to 1 do\n@@ -13393,7 +13394,11 @@ procedure TTestCoreCompression.ZipFormat(Sender: TObject);\n       try\n         CheckEqual(Count, 2, 'datadesc count');\n         for i := 0 to Count - 1 do\n+        begin\n+          Check(RetrieveFileInfo(i, info), 'datadesc info');\n+          Check(info.f64.offset = offs[i], 'datadesc offset');\n           CheckEqual(UnZip(i), DATA[i], 'datadesc unzip');\n+        end;\n       finally\n         Free;\n       end;\n@@ -13403,6 +13408,211 @@ procedure TTestCoreCompression.ZipFormat(Sender: TObject);\n     end;\n   end;\n \n+  procedure DataDescriptorConsistency;\n+  const\n+    PAYLOAD: RawUtf8 = 'descriptor content';\n+    // Raw DEFLATE of 4096 ASCII A bytes, independently generated with zlib.\n+    DEFLATED_BYTES: array[0..21] of byte = (\n+      $ed, $c1, $01, $0d, $00, $00, $00, $c2, $a0, $6c, $ef, $5f,\n+      $ca, $1e, $0e, $28, $00, $00, $00, $e0, $dd, $00);\n+  var\n+    tmp: TTemp512;\n+    p, cd: PAnsiChar;\n+    crc, sz, zsz, wrongsize, cdoffs, cdsize, archiveSize: cardinal;\n+    mode, bad, version, extrasize, method: integer;\n+    hassig, zip64, empty, deflated: boolean;\n+    fn: TFileName;\n+    data: RawUtf8;\n+    compressed: RawByteString;\n+\n+    procedure Verify(z: TZipRead; valid: boolean; disk: boolean);\n+    var\n+      info: TFileInfoFull;\n+      dest: TMemoryStream;\n+    begin\n+      try\n+        CheckEqual(z.Count, 1, 'descriptor count');\n+        Check((z.Entry[0].local = nil) = disk, 'descriptor backing');\n+        Check(z.RetrieveFileInfo(0, info) = valid, 'descriptor metadata');\n+        dest := TMemoryStream.Create;\n+        try\n+          Check(z.UnZip(0, dest) = valid, 'descriptor stream');\n+          if valid then\n+          begin\n+            Check(info.f64.zzipSize = zsz, 'descriptor compressed');\n+            Check(info.f64.zfullSize = sz, 'descriptor uncompressed');\n+            CheckEqual(z.UnZip(0), data, 'descriptor data');\n+            Check(dest.Size = sz, 'descriptor output');\n+          end\n+          else\n+          begin\n+            Check(z.UnZip(0) = '', 'descriptor rejected');\n+            CheckEqual(dest.Size, 0, 'descriptor no output');\n+          end;\n+        finally\n+          dest.Free;\n+        end;\n+        Check(z.TestAll = valid, 'descriptor testall');\n+      finally\n+        z.Free;\n+      end;\n+    end;\n+\n+    procedure PutSize(value: cardinal);\n+    begin\n+      p := W(p, value, 4);\n+      if zip64 then\n+        p := W(p, 0, 4);\n+    end;\n+\n+  begin\n+    fn := WorkDir + 'datadescriptor-consistency.zip';\n+    for mode := 0 to 11 do\n+    begin\n+      hassig := mode and 1 <> 0;\n+      zip64 := mode and 2 <> 0;\n+      empty := mode and 4 <> 0;\n+      if empty then\n+        data := ''\n+      else\n+        data := PAYLOAD;\n+      deflated := mode and 8 <> 0;\n+      method := 0;\n+      if deflated then\n+      begin\n+        method := 8;\n+        data := RawUtf8(StringOfChar('A', 4096));\n+        SetLength(compressed, SizeOf(DEFLATED_BYTES));\n+        MoveFast(DEFLATED_BYTES, pointer(compressed)^, SizeOf(DEFLATED_BYTES));\n+      end\n+      else\n+        compressed := data;\n+      sz := length(data);\n+      zsz := length(compressed);\n+      if deflated then\n+        wrongsize := 16 // original #844 reproduction\n+      else\n+        wrongsize := sz + 1;\n+      crc := crc32(0, pointer(data), sz);\n+      version := 20;\n+      extrasize := 0;\n+      if zip64 then\n+      begin\n+        version := 45;\n+        extrasize := 20;\n+      end;\n+      // 0=valid, 1=full size, 2=compressed size, 3=CRC,\n+      // 4=misplaced descriptor, 5=truncated descriptor\n+      for bad := 0 to 5 do\n+      begin\n+        p := @tmp;\n+        p := W(p, $04034b50, 4);\n+        p := W(p, version, 2);\n+        p := W(p, 8, 2); // data descriptor\n+        p := W(p, method, 2); // stored or deflated\n\n... [truncated, 3350 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.core.fmt.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 3,
+          "patch": "@@ -243,7 +243,7 @@ procedure TTestCoreJop.Formats;\n   Check(resolved = jfXml);\r\n   Check(JopFormatFromFileName('nested/document.XML', resolved));\r\n   Check(resolved = jfXml);\r\n-  CheckEqual(JOP_FORMAT_EXTENSIONS[jfXml], '.xml');\r\n+  Check(JOP_FORMAT_EXTENSIONS[jfXml] = '.xml', JOP_FORMAT_EXTENSIONS[jfXml]);\r\n   Check(JopFormatFromName('JsOn5', resolved));\r\n   Check(resolved = jfJson5);\r\n   Check(JopFormatFromName('yml', resolved));\r\n@@ -565,7 +565,7 @@ procedure TTestCoreJop.Xml;\n   output := 'old output';\r\n   Check(TestJopProcess('<r><x></r>', o, output, @stats, @info) = jeInvalidXml);\r\n   CheckEqual(output, '');\r\n-  Check(Pos('line 1', info) > 0, 'native XML error context');\r\n+  Check(PosEx('line 1', info) > 0, 'native XML error context');\r\n   CheckEqual(stats.FilesFailed, 1);\r\n   CheckEqual(stats.FilesSucceeded, 0);\r\n   CheckEqual(stats.InputBytes, length('<r><x></r>'));\r\n@@ -1084,7 +1084,7 @@ procedure TTestCoreJop.Writers;\n     FastSetString(output, stream.Memory, stream.Size);\r\n     CheckEqual(output, 'abcdef{\"n\":2}xxxxTAIL');\r\n     // exercise writer flushing beyond the stack buffer, preserving every byte\r\n-    source := RawUtf8(StringOfChar('x', 200000));\r\n+    source := RawUtf8OfChar('x', 200000);\r\n     o := JopOptions(jfText, jfText, [jofNoExpand]);\r\n     stream.Clear;\r\n     ok := (TestJopProcessToStream(source, stream, o, nil, @error) = jeSuccess);\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Tests"
+      ],
+      "units": [],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "6512280345c0527b4f34bcf3debaf31be7f17519",
+      "short_sha": "65122803",
+      "subject": "core: fixed zip64 data descriptors support",
+      "body": "- validate data descriptors against central directory\n- prevent inconsistent ZIP metadata from bypassing application-level extraction size checks\n- preserve central directory sizes and offsets, and validate CRC32 where applicable\n- fixes #844",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-01T13:22:51Z",
+      "url": "https://github.com/synopse/mORMot2/commit/6512280345c0527b4f34bcf3debaf31be7f17519",
+      "parents": [
+        "00e72cf91c04a526116db82cfe05913314c43a20"
+      ],
+      "stats": {
+        "additions": 126,
+        "deletions": 85,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.zip.pas",
+          "status": "modified",
+          "additions": 124,
+          "deletions": 83,
+          "patch": "@@ -3216,8 +3216,10 @@ constructor TZipRead.Create(BufZip: PByteArray; Size: PtrInt; Offset: Int64);\n           // crc+sizes in \"data descriptor\" -> call RetrieveFileInfo()\r\n           // (Info-ZIP also writes the sizes for encrypted entries)\r\n           if (zcrc32 <> 0) or\r\n-             (zzipSize <> 0) or\r\n-             (zfullSize <> 0) then\r\n+             ((zzipSize <> 0) and\r\n+              not (IsZip64 and (zzipSize = ZIP32_MAXSIZE))) or\r\n+             ((zfullSize <> 0) and\r\n+              not (IsZip64 and (zfullSize = ZIP32_MAXSIZE))) then\r\n             ESynZip.RaiseUtf8('%.Create: FLAG_DATADESCRIPTOR (MacOS) with ' +\r\n               'sizes for % %', [self, e^.zipName, fFileName]);\r\n       if prev <> nil then\r\n@@ -3421,112 +3423,150 @@ function TZipRead.RetrieveLocalFileHeader(Index: integer;\n   result := true;\r\n end;\r\n \r\n-type\r\n-  // some (MacOs) tools store 0 in local header, and append FLAG_DATADESCRIPTOR\r\n-  TDataDescriptor = record\r\n-    signature, crc32, zipSize, fullSize:  cardinal;\r\n-  end;\r\n-\r\n function TZipRead.RetrieveFileInfo(Index: integer;\r\n   out Info: TFileInfoFull): boolean;\r\n var\r\n   e: PZipReadEntry;\r\n   remaining: QWord;\r\n+  zip64: boolean;\r\n   local: TLocalFileHeader;\r\n \r\n-  function SearchFromDataDescriptor: boolean; // seldom called sub-function\r\n+  function ReadLocal(Rel: QWord; Dest: pointer; Len: PtrInt): boolean;\r\n   var\r\n-    desc: ^TDataDescriptor;\r\n-    descmin, tmpLen: PtrUInt;\r\n-    posi: Int64;\r\n-    tmp: array[0..63] of TDataDescriptor; // enough to search a few iterations\r\n+    posi: QWord;\r\n   begin\r\n-    result := true;\r\n-    descmin := 0;\r\n+    result := false;\r\n+    if (Rel > remaining) or\r\n+       (QWord(Len) > remaining - Rel) then\r\n+      exit;\r\n     if e^.local <> nil then\r\n-      descmin := PtrUInt(e^.local^.Data);\r\n-    // search backward from next file to current file\r\n-    desc := pointer(e^.nextlocal);\r\n-    if (desc = nil) or\r\n-       (descmin = 0) then\r\n+      MoveFast(PAnsiChar(e^.local)[PtrUInt(Rel)], Dest^, Len)\r\n+    else\r\n     begin\r\n-      // this file is not within WorkingMem: search from disk\r\n-      if e^.nextlocaloffs = 0 then // paranoid\r\n-        ESynZip.RaiseUtf8('%: datadesc with nextlocaloffs=0', [self]);\r\n-      tmpLen := e^.nextlocaloffs - e^.fileinfo.offset;\r\n-      if tmpLen > SizeOf(tmp) then\r\n-        tmpLen := SizeOf(tmp); // search backward up to 1024 bytes\r\n-      repeat\r\n-        posi := e^.nextlocaloffs + fSourceOffset - tmpLen;\r\n-        if posi >= 0 then\r\n-          break;\r\n-        dec(tmpLen); // paranoid resize for last file of a very small zip\r\n-      until tmpLen = 0;\r\n-      fSource.Seek(posi, soBeginning);\r\n-      if not StreamReadAll(fSource, @tmp, tmpLen) then\r\n-        ESynZip.RaiseUtf8('%: data descriptor read error on % %',\r\n-          [self, e^.zipName, fFileName]);\r\n-      descmin := PtrUInt(@tmp);\r\n-      desc := pointer(descmin + tmpLen);\r\n-      e := nil; // indicates below that descmin does not match zipSize\r\n+      posi := Info.f64.offset + Rel;\r\n+      if (fSource = nil) or\r\n+         (fSourceOffset > QWord(High(Int64)) - posi) then\r\n+        exit;\r\n+      fSource.Seek(Int64(posi + fSourceOffset), soBeginning);\r\n+      if not StreamReadAll(fSource, Dest, Len) then\r\n+        exit;\r\n     end;\r\n-    dec(desc);\r\n-    while PtrUInt(desc) > descmin do\r\n-      // same pattern than ReadLocalItemDescriptor() in 7-Zip's ZipIn.cpp\r\n-      // but here, search is done backwards (much faster than 7-Zip algorithm)\r\n-      if (desc^.signature + 1 = DATADESCRIPTOR_SIGNATURE_INC) and\r\n-         ((e = nil) or\r\n-          (desc^.zipSize = PtrUInt(desc) - descmin)) then\r\n-      begin\r\n-        if (desc^.fullSize = 0) or\r\n-           (desc^.zipSize  = ZIP32_MAXSIZE) or\r\n-           (desc^.fullSize = ZIP32_MAXSIZE) then\r\n-          // we expect 32-bit sizes only (no zip64 support from MacOS)\r\n-          break;\r\n-        Info.f32.zcrc32    := desc^.crc32;\r\n-        Info.f32.zzipSize  := desc^.zipSize;\r\n-        Info.f32.zfullSize := desc^.fullSize;\n... [truncated, 5769 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18272\n+18273",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18272'\r\n+'2.4.18273'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.zip"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "0fa2a16378ad3843e6e8fc9a32d89faa51b0f0f7",
+      "short_sha": "0fa2a163",
+      "subject": "ui: pdf - unhinted WinAnsi glyph widths for PDF/A",
+      "body": "GetCharABCWidthsA() at lfHeight=-1000 returns hinted advance widths. For\nheavily hinted fonts they differ from the hmtx table of the embedded font\nprogram, e.g. Verdana \"i\" and \"l\" = 272 instead of 274 (Calibri: 230 vs\n229), so veraPDF rejects PDF/A output with ISO 19005 clause 6.2.11.5\n(\"glyph width information in the font dictionary and in the embedded font\nprogram shall be consistent\").\n\nThe WinAnsi widths are now measured at the font em size (1 font unit =\n1 pixel, nothing for hinting to round) and scaled to 1/1000 em, as the\nUnicode path already does from hmtx. Arial, Times New Roman and Courier\nNew widths are unchanged.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+      "author": "tf",
+      "date": "2026-11-21T12:39:32Z",
+      "url": "https://github.com/synopse/mORMot2/commit/0fa2a16378ad3843e6e8fc9a32d89faa51b0f0f7",
+      "parents": [
+        "00e72cf91c04a526116db82cfe05913314c43a20"
+      ],
+      "stats": {
+        "additions": 65,
+        "deletions": 1,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/ui/mormot.ui.pdf.pas",
+          "status": "modified",
+          "additions": 45,
+          "deletions": 1,
+          "patch": "@@ -6333,6 +6333,49 @@ function TPdfFontTrueType.GetAndMarkGlyphAsUsed(aGlyph: word): word;\n       end;\r\n end;\r\n \r\n+// GDI widths at lfHeight=-1000 are hinted (e.g. Verdana \"i\" = 272 instead of\r\n+// 274 from its hmtx table), but PDF/A 6.2.11.5 requires the /Widths to match\r\n+// the embedded font program: measure at the em size (1 font unit = 1 pixel,\r\n+// nothing for hinting to round) and scale each advance to 1/1000 em into abcB\r\n+// - returns false if the caller should use the GDI widths at lfHeight=-1000\r\n+function GetCharAbcWidthsUnhinted(DC: HDC; const LogFont: TLogFontW;\r\n+  EmSquare: cardinal; var W: array of TABC): boolean;\r\n+var\r\n+  lf: TLogFontW;\r\n+  font, old: HFONT;\r\n+  p: PABC;\r\n+  i: PtrInt;\r\n+begin\r\n+  result := false;\r\n+  if (EmSquare = 0) or\r\n+     (EmSquare = 1000) then\r\n+    exit; // no TrueType metrics, or the widths are already font units\r\n+  lf := LogFont;\r\n+  lf.lfHeight := -integer(EmSquare);\r\n+  {$ifdef FPC}\r\n+  font := CreateFontIndirectW(@lf);\r\n+  {$else}\r\n+  font := CreateFontIndirectW(lf);\r\n+  {$endif FPC}\r\n+  if font = 0 then\r\n+    exit;\r\n+  old := SelectObject(DC, font);\r\n+  result := GetCharABCWidthsA(DC, 32, 31 + length(W), W[0]);\r\n+  SelectObject(DC, old);\r\n+  DeleteObject(font);\r\n+  if not result then\r\n+    exit;\r\n+  p := @W[0];\r\n+  for i := 0 to high(W) do\r\n+  begin\r\n+    p^.abcB := (cardinal(p^.abcA + integer(p^.abcB) + p^.abcC) * 1000 +\r\n+      EmSquare shr 1) div EmSquare;\r\n+    p^.abcA := 0;\r\n+    p^.abcC := 0;\r\n+    inc(p);\r\n+  end;\r\n+end;\r\n+\r\n constructor TPdfFontTrueType.Create(ADoc: TPdfDocument; AFontIndex: integer;\r\n   AStyle: TPdfFontStyles; const ALogFont: TLogFontW; AWinAnsiFont: TPdfFontTrueType);\r\n var\r\n@@ -6396,7 +6439,8 @@ constructor TPdfFontTrueType.Create(ADoc: TPdfDocument; AFontIndex: integer;\n     GetOutlineTextMetrics(fDoc.fDC, SizeOf(fOTM), @fOTM);\r\n     GetMem(fWinAnsiWidth, SizeOf(fWinAnsiWidth^));\r\n     SetLength(W, 224);\r\n-    GetCharABCWidthsA(fDoc.fDC, 32, 255, W[0]);\r\n+    if not GetCharAbcWidthsUnhinted(fDoc.fDC, ALogFont, fOTM.otmEMSquare, W) then\r\n+      GetCharABCWidthsA(fDoc.fDC, 32, 255, W[0]);\r\n     with W[0] do\r\n       fDefaultWidth := cardinal(abcA + integer(abcB) + abcC);\r\n     if fM.tmPitchAndFamily and TMPF_FIXED_PITCH = 0 then\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.ui.pdf.pas",
+          "status": "modified",
+          "additions": 20,
+          "deletions": 0,
+          "patch": "@@ -85,6 +85,7 @@   TTestUiPdf = class(TSynTestCase)\n     procedure Pdf20File;\r\n     procedure VersionAfterHeader;\r\n     procedure PdfA1XrefTable;\r\n+    procedure WinAnsiUnhintedWidths;\r\n   end;\r\n \r\n implementation\r\n@@ -4567,6 +4568,25 @@ procedure TTestUiPdf.PdfA1XrefTable;\n   Check(PosEx('/XRef', s) > 0, 'GeneratePdf15File: an xref stream');\r\n end;\r\n \r\n+procedure TTestUiPdf.WinAnsiUnhintedWidths;\r\n+var\r\n+  pdf: TPdfDocument;\r\n+begin\r\n+  // GDI hints its widths at lfHeight=-1000: Verdana \"i\" and \"l\" were 272, but\r\n+  // the hmtx table of the embedded font says 274 (PDF/A 6.2.11.5)\r\n+  pdf := TPdfDocument.Create;\r\n+  try\r\n+    pdf.AddPage;\r\n+    pdf.Canvas.SetFont('Verdana', 1000, []);\r\n+    CheckSame(pdf.Canvas.TextWidth('i'), 274, 1E-3, 'Verdana i');\r\n+    CheckSame(pdf.Canvas.TextWidth('l'), 274, 1E-3, 'Verdana l');\r\n+    pdf.Canvas.SetFont('Arial', 1000, []);\r\n+    CheckSame(pdf.Canvas.TextWidth('i'), 222, 1E-3, 'Arial i unchanged');\r\n+  finally\r\n+    pdf.Free;\r\n+  end;\r\n+end;\r\n+\r\n {$else}\r\n \r\n implementation // void unit\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "medium"
+      },
+      "areas": [
+        "UI",
+        "Tests"
+      ],
+      "units": [
+        "mormot.ui.pdf"
+      ],
+      "pr": null,
+      "is_merge": false
+    }
+  ]
+}
