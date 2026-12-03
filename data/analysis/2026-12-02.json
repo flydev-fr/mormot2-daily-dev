@@ -1,0 +1,849 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-02",
+  "edition_title": {
+    "en": "ECC decoding, JSON depth and async state are hardened",
+    "fr": "Le décodage ECC, la profondeur JSON et l’état asynchrone sont renforcés",
+    "zh": "ECC 解码、JSON 深度与异步状态得到加固",
+    "ru": "Усилены ECC-декодирование, глубина JSON и async-состояние"
+  },
+  "intro": {
+    "en": "This edition closes several input-validation and concurrency gaps. ECC DER and raw JWT signatures now have strict bounds, recursive JSON paths stop at 501 containers, and malformed MIME or Unicode input fails cleanly. Async servers, logging, MVC static delivery and proxy extension points also receive production-focused fixes.",
+    "fr": "Cette édition ferme plusieurs failles de validation et de concurrence. Les signatures ECC DER et JWT sont bornées, les chemins JSON s’arrêtent à 501 conteneurs et les entrées MIME ou Unicode mal formées échouent proprement. Les serveurs asynchrones, les journaux, les ressources MVC et les extensions proxy reçoivent aussi des correctifs de production.",
+    "zh": "本期修复多处输入校验与并发缺口。ECC DER 和 JWT 原始签名受到严格边界检查，递归 JSON 路径最多 501 个容器，损坏的 MIME 或 Unicode 输入会安全失败。异步服务器、日志、MVC 静态资源与代理扩展点也获得生产级修复。",
+    "ru": "В выпуске закрыты пробелы проверки входных данных и конкурентности. ECC DER и raw JWT signatures строго ограничены, JSON останавливается на 501 контейнере, повреждённые MIME и Unicode данные отклоняются. Исправлены async servers, logging, MVC static content и proxy extensions."
+  },
+  "tldr": {
+    "en": [
+      "ECC DER decoding checks logical buffer ends, and JWT rejects raw ECDSA signatures of the wrong length.",
+      "TDocVariant and JSON-to-XML parsing cap recursive nesting at 501 open containers.",
+      "TSynLog releases its writer lock even when custom object serialization raises an exception.",
+      "Async connection state is centralized in an atomic 32-bit flag word.",
+      "MVC serves regular static files directly and caches only explicit in-memory content.",
+      "Build 2.4.18308 at d89286232388fbfea38407b56b6cd17f6c9bdb74 contains the complete edition."
+    ],
+    "fr": [
+      "ECC DER vérifie la fin logique du buffer, et JWT rejette les signatures ECDSA brutes de mauvaise longueur.",
+      "TDocVariant et JSON vers XML limitent l’imbrication à 501 conteneurs ouverts.",
+      "TSynLog libère son writer lock même si la sérialisation personnalisée lève une exception.",
+      "L’état asynchrone est centralisé dans un mot atomique de 32 bits.",
+      "MVC sert directement les fichiers ordinaires et ne cache que le contenu explicite en mémoire.",
+      "Le build 2.4.18308 à d89286232388fbfea38407b56b6cd17f6c9bdb74 contient l’édition complète."
+    ],
+    "zh": [
+      "ECC DER 检查逻辑缓冲区末端，JWT 拒绝长度错误的原始 ECDSA 签名。",
+      "TDocVariant 与 JSON 转 XML 将递归嵌套限制为 501 个开放容器。",
+      "即使自定义对象序列化抛出异常，TSynLog 也会释放写锁。",
+      "异步连接状态集中到原子 32 位标志字。",
+      "MVC 直接提供普通静态文件，仅缓存显式内存内容。",
+      "d89286232388fbfea38407b56b6cd17f6c9bdb74 的 build 2.4.18308 包含本期全部更改。"
+    ],
+    "ru": [
+      "ECC DER проверяет logical buffer end, а JWT отвергает raw ECDSA неверной длины.",
+      "TDocVariant и JSON-to-XML ограничивают вложенность 501 открытым контейнером.",
+      "TSynLog освобождает writer lock даже при исключении сериализации.",
+      "Async connection state собрано в atomic 32-bit flag word.",
+      "MVC напрямую отдаёт files и кэширует только explicit in-memory content.",
+      "Build 2.4.18308 в d89286232388fbfea38407b56b6cd17f6c9bdb74 содержит полный выпуск."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Land on build 2.4.18308 at d89286232388fbfea38407b56b6cd17f6c9bdb74. Prioritize services decoding untrusted ECC/JWT data, external JSON or multipart forms, and MVC static resources. The raw payload lists no superseding commit.",
+    "fr": "Adoptez le build 2.4.18308 à d89286232388fbfea38407b56b6cd17f6c9bdb74. Priorisez les services décodant ECC/JWT non fiable, JSON ou multipart externes et ressources statiques MVC. Le payload ne liste aucun successeur.",
+    "zh": "建议落在 d89286232388fbfea38407b56b6cd17f6c9bdb74 的 build 2.4.18308。优先升级处理不可信 ECC/JWT、外部 JSON、multipart 与 MVC 静态资源的服务。原始 payload 未列出后继提交。",
+    "ru": "Переходите на build 2.4.18308 d89286232388fbfea38407b56b6cd17f6c9bdb74. Приоритет: untrusted ECC/JWT, external JSON, multipart и MVC static resources. Raw payload не содержит successor."
+  },
+  "entries": [
+    {
+      "sha": "d89286232388fbfea38407b56b6cd17f6c9bdb74",
+      "headline": {
+        "en": "Truncated multipart headers now fail cleanly",
+        "fr": "Les en-têtes multipart tronqués échouent proprement",
+        "zh": "截断 multipart 头现在会安全失败",
+        "ru": "Усечённые multipart headers корректно отклоняются"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "MultiPartFormDataDecode exits when name, filename or transfer-encoding parsing returns a nil cursor; regression tests cover incomplete headers.",
+        "fr": "MultiPartFormDataDecode quitte l’analyse si name, filename ou transfer-encoding renvoie un curseur nil ; des tests couvrent les en-têtes incomplets.",
+        "zh": "MultiPartFormDataDecode 在 name、filename 或 transfer-encoding 解析返回空游标时退出，并新增不完整头测试。",
+        "ru": "MultiPartFormDataDecode завершает разбор при nil после name, filename или transfer-encoding; добавлены regression tests."
+      },
+      "impact": {
+        "en": "Malformed multipart uploads return false instead of risking an access violation.",
+        "fr": "Les uploads multipart mal formés renvoient false au lieu de risquer une violation d’accès.",
+        "zh": "损坏的 multipart 上传返回 false，避免访问错误。",
+        "ru": "Повреждённый multipart возвращает false без риска access violation."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.core.buffers"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "5245a82aee8b3b47e31ab7a6663248a65257d39d",
+      "headline": {
+        "en": "JSON depth coverage reaches every public parser",
+        "fr": "La profondeur JSON couvre chaque parseur public",
+        "zh": "JSON 深度测试覆盖每个公开解析器",
+        "ru": "Глубина JSON проверена во всех публичных parsers"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "TDocVariantDepth tests InitJson, InitJsonInPlace and JsonToAnyVariant at 501 and 502 nesting levels, including embedded strings and capacity hints.",
+        "fr": "TDocVariantDepth teste InitJson, InitJsonInPlace et JsonToAnyVariant aux niveaux 501 et 502, avec chaînes intégrées et capacités.",
+        "zh": "TDocVariantDepth 在 501 与 502 层测试 InitJson、InitJsonInPlace 和 JsonToAnyVariant，包括嵌入字符串与容量提示。",
+        "ru": "TDocVariantDepth тестирует InitJson, InitJsonInPlace и JsonToAnyVariant на уровнях 501/502, включая embedded strings."
+      },
+      "impact": {
+        "en": "No application behavior changes; this commit expands regression coverage.",
+        "fr": "Aucun comportement applicatif ne change ; ce commit étend la couverture.",
+        "zh": "应用行为不变；此提交扩展回归测试覆盖。",
+        "ru": "Поведение приложений не меняется; расширено regression coverage."
+      },
+      "action": "none",
+      "units": [],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "8c9757004dbe7a32d0742c1db6eb92c2743d0092",
+      "headline": {
+        "en": "JSON-to-XML recursion stops at 501 containers",
+        "fr": "La récursion JSON vers XML s’arrête à 501 conteneurs",
+        "zh": "JSON 转 XML 递归止于 501 个容器",
+        "ru": "JSON-to-XML ограничен 501 контейнером"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "AddJsonToXml tracks Depth and rejects a 502nd array or object; JsonBufferToXml discards partial XML when conversion fails.",
+        "fr": "AddJsonToXml suit Depth et refuse un 502e tableau ou objet ; JsonBufferToXml efface le XML partiel après échec.",
+        "zh": "AddJsonToXml 跟踪 Depth 并拒绝第 502 个数组或对象；失败时 JsonBufferToXml 丢弃部分 XML。",
+        "ru": "AddJsonToXml отслеживает Depth и отвергает 502-й контейнер; JsonBufferToXml удаляет partial XML."
+      },
+      "impact": {
+        "en": "Untrusted deeply nested JSON can no longer trigger unbounded XML-conversion recursion.",
+        "fr": "Le JSON non fiable très imbriqué ne peut plus provoquer une récursion XML non bornée.",
+        "zh": "不可信深层 JSON 不再触发无限 XML 转换递归。",
+        "ru": "Глубокий недоверенный JSON больше не вызывает неограниченную рекурсию."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.core.fmt",
+        "mormot.core.variants"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "AddJsonToXml",
+          "change": "signature-changed",
+          "note": {
+            "en": "An optional Depth parameter bounds recursive conversion.",
+            "fr": "Un paramètre optionnel Depth borne la conversion récursive.",
+            "zh": "可选 Depth 参数限制递归转换。",
+            "ru": "Optional Depth ограничивает recursive conversion."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "805d403333cf333241cc8b8df26927e4ca371f26",
+      "headline": {
+        "en": "Result-set JSON shares the bounded DocVariant parser",
+        "fr": "Le JSON de résultats partage le parseur DocVariant borné",
+        "zh": "结果集 JSON 复用有界 DocVariant 解析器",
+        "ru": "JSON result sets используют bounded DocVariant parser"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDocVariantData.InitArrayFromResults now drives TDocVariantParser directly for expanded and compact result formats while reusing object names.",
+        "fr": "TDocVariantData.InitArrayFromResults pilote directement TDocVariantParser pour les formats développés et compacts en réutilisant les noms.",
+        "zh": "TDocVariantData.InitArrayFromResults 直接使用 TDocVariantParser 处理展开与紧凑格式，并复用字段名。",
+        "ru": "TDocVariantData.InitArrayFromResults напрямую использует TDocVariantParser для expanded/compact formats."
+      },
+      "impact": {
+        "en": "ORM and REST result formats remain compatible while parsing shares the bounded implementation.",
+        "fr": "Les formats ORM et REST restent compatibles avec l’implémentation bornée.",
+        "zh": "ORM 与 REST 结果格式保持兼容，同时使用有界实现。",
+        "ru": "ORM/REST formats остаются совместимыми с bounded implementation."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.variants"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "8702bc5f73138e15a47e70b4444f6a5f3389e7fa",
+      "headline": {
+        "en": "DocVariant capacity hints apply only to the root",
+        "fr": "Les capacités DocVariant ne s’appliquent qu’à la racine",
+        "zh": "DocVariant 容量提示仅用于根容器",
+        "ru": "DocVariant capacity hint применяется только к корню"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "TDocVariantParser stores RootCapacity and consumes it once before nested containers choose their own guessed or incremental capacity.",
+        "fr": "TDocVariantParser stocke RootCapacity et la consomme une fois avant que les conteneurs imbriqués calculent leur capacité.",
+        "zh": "TDocVariantParser 保存 RootCapacity 并仅消费一次，嵌套容器自行选择容量。",
+        "ru": "TDocVariantParser хранит RootCapacity и использует его один раз до nested containers."
+      },
+      "impact": {
+        "en": "No public API or existing Delphi/FPC application behavior changes.",
+        "fr": "Aucune API publique ni comportement Delphi/FPC existant ne change.",
+        "zh": "公开 API 与现有 Delphi/FPC 应用行为不变。",
+        "ru": "Public API и поведение Delphi/FPC не меняются."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.variants"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "c2da6e5cbe706fae547b64ee31378b4ef544aea8",
+      "headline": {
+        "en": "DocVariant parsing gains a bounded state machine",
+        "fr": "DocVariant reçoit une machine d’état bornée",
+        "zh": "DocVariant 解析获得有界状态机",
+        "ru": "DocVariant получил bounded state machine"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "mormot.core.variants introduces internal TDocVariantParser with DOCVARIANT_MAXDEPTH set to 501 and cleanup after recursive parsing failure.",
+        "fr": "mormot.core.variants introduit TDocVariantParser avec DOCVARIANT_MAXDEPTH à 501 et nettoyage après échec récursif.",
+        "zh": "mormot.core.variants 引入内部 TDocVariantParser，DOCVARIANT_MAXDEPTH 为 501，并处理递归失败清理。",
+        "ru": "mormot.core.variants вводит TDocVariantParser с DOCVARIANT_MAXDEPTH=501 и cleanup при ошибке."
+      },
+      "impact": {
+        "en": "Attacker-controlled JSON cannot recurse beyond 501 open containers when decoded into TDocVariant.",
+        "fr": "Le JSON hostile ne peut plus dépasser 501 conteneurs ouverts dans TDocVariant.",
+        "zh": "攻击者控制的 JSON 解码为 TDocVariant 时不能超过 501 个开放容器。",
+        "ru": "Недоверенный JSON в TDocVariant не рекурсирует глубже 501 контейнера."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.core.variants"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "5a5db0e372e1840cbb5d8c6b5ef8e001409aeeb2",
+      "headline": {
+        "en": "Object logging centralizes writer unlocking",
+        "fr": "Le journal d’objets centralise le déverrouillage",
+        "zh": "对象日志集中处理写锁释放",
+        "ru": "Object logging централизует снятие writer lock"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "TSynLog.LogInternalInstanceAndUnlock serializes an object and always calls LogTrailerAndUnlock in a finally block after lock acquisition.",
+        "fr": "TSynLog.LogInternalInstanceAndUnlock sérialise l’objet et appelle toujours LogTrailerAndUnlock dans finally après verrouillage.",
+        "zh": "TSynLog.LogInternalInstanceAndUnlock 序列化对象，并在获取锁后于 finally 中始终调用 LogTrailerAndUnlock。",
+        "ru": "TSynLog.LogInternalInstanceAndUnlock сериализует объект и всегда вызывает LogTrailerAndUnlock в finally."
+      },
+      "impact": {
+        "en": "This internal refactor requires no application-code change.",
+        "fr": "Ce refactor interne ne demande aucun changement applicatif.",
+        "zh": "此内部重构无需修改应用代码。",
+        "ru": "Этот internal refactor не требует изменения приложений."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.log"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "4719aeef1981b5808be044ad798fc662516092e3",
+      "headline": {
+        "en": "Last-error logging survives object serialization",
+        "fr": "Le journal last-error couvre la sérialisation d’objets",
+        "zh": "last-error 日志覆盖对象序列化",
+        "ru": "Last-error logging работает с object serialization"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSynLog passes captured LastError through LogInternalInstance, writes its text in the open entry and restores the process error afterward.",
+        "fr": "TSynLog transmet LastError à LogInternalInstance, écrit son texte puis restaure l’erreur du processus.",
+        "zh": "TSynLog 将捕获的 LastError 传入 LogInternalInstance，写入文本后恢复进程错误。",
+        "ru": "TSynLog передаёт LastError в LogInternalInstance, записывает текст и восстанавливает process error."
+      },
+      "impact": {
+        "en": "Diagnostics retain last-error details when the logged value is an object.",
+        "fr": "Les diagnostics conservent last-error lorsque la valeur journalisée est un objet.",
+        "zh": "记录对象时诊断仍保留 last-error 详情。",
+        "ru": "Диагностика сохраняет last-error при логировании объекта."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.log",
+        "mormot.core.text"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "599d458da3bc15c1e7ad64179251874feb6b9d49",
+      "headline": {
+        "en": "Logging exceptions no longer strand the writer lock",
+        "fr": "Les exceptions de journalisation ne bloquent plus le writer",
+        "zh": "日志异常不再遗留写锁",
+        "ru": "Logging exception больше не оставляет writer lock"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSynLog releases its writer lock in finally around object serialization, while AddPreRenderFmtSlow catches formatting exceptions before they escape.",
+        "fr": "TSynLog libère son verrou dans finally autour de la sérialisation, et AddPreRenderFmtSlow intercepte les erreurs de formatage.",
+        "zh": "TSynLog 在对象序列化的 finally 中释放写锁，AddPreRenderFmtSlow 捕获格式化异常。",
+        "ru": "TSynLog снимает writer lock в finally, а AddPreRenderFmtSlow перехватывает formatting exceptions."
+      },
+      "impact": {
+        "en": "A broken custom serializer or formatter no longer risks deadlocking every later log writer.",
+        "fr": "Un sérialiseur ou formateur défaillant ne risque plus de bloquer tous les writers suivants.",
+        "zh": "损坏的自定义序列化器或格式化器不再锁死后续日志写入。",
+        "ru": "Сломанный serializer/formatter больше не блокирует последующие log writers."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.core.log"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "09b79af731d02ab093907ce7bb39582c07f3d79d",
+      "headline": {
+        "en": "Proxy subclasses receive tested factories",
+        "fr": "Les sous-classes proxy disposent de factories testées",
+        "zh": "代理子类获得经测试的工厂",
+        "ru": "Proxy subclasses получили проверенные factories"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.net.proxy routes URL helpers through CreateUrlSettings and uses virtual SetServer to initialize and assign fServer; tests cover custom classes.",
+        "fr": "mormot.net.proxy fait passer les helpers par CreateUrlSettings et utilise SetServer pour initialiser fServer ; les classes personnalisées sont testées.",
+        "zh": "mormot.net.proxy 让 URL 辅助方法经过 CreateUrlSettings，并用虚拟 SetServer 初始化 fServer；测试覆盖自定义类。",
+        "ru": "mormot.net.proxy направляет helpers через CreateUrlSettings и virtual SetServer; custom classes покрыты тестами."
+      },
+      "impact": {
+        "en": "Applications extending proxy settings or servers now get consistent construction hooks.",
+        "fr": "Les applications dérivant les réglages ou serveurs proxy obtiennent des hooks cohérents.",
+        "zh": "扩展代理设置或服务器的应用获得一致构造钩子。",
+        "ru": "Приложения с proxy subclasses получают единые construction hooks."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServer.SetServer",
+          "change": "added",
+          "note": {
+            "en": "Protected virtual hook initializes and assigns fServer.",
+            "fr": "Le hook virtuel protégé initialise et assigne fServer.",
+            "zh": "受保护虚拟钩子初始化并设置 fServer。",
+            "ru": "Protected virtual hook создаёт и назначает fServer."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "487531e371dcb216118eccc6913ff6e9b6897f95",
+      "headline": {
+        "en": "Proxy URL settings support application subclasses",
+        "fr": "Les réglages URL proxy acceptent des sous-classes",
+        "zh": "代理 URL 设置支持应用子类",
+        "ru": "Proxy URL settings поддерживают subclasses"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyServerSettings adds THttpProxyUrlSettingsClass and virtual CreateUrlSettings; every URL creation path uses the factory.",
+        "fr": "THttpProxyServerSettings ajoute THttpProxyUrlSettingsClass et CreateUrlSettings virtuel ; chaque création d’URL utilise la factory.",
+        "zh": "THttpProxyServerSettings 新增 THttpProxyUrlSettingsClass 与虚拟 CreateUrlSettings；所有 URL 创建路径均使用工厂。",
+        "ru": "THttpProxyServerSettings добавляет THttpProxyUrlSettingsClass и virtual CreateUrlSettings; все URL paths используют factory."
+      },
+      "impact": {
+        "en": "Custom published URL-setting fields can be created consistently and loaded from JSON.",
+        "fr": "Les champs URL personnalisés peuvent être créés partout et chargés depuis JSON.",
+        "zh": "自定义 published URL 设置字段可一致创建并从 JSON 加载。",
+        "ru": "Custom published URL fields создаются единообразно и загружаются из JSON."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettingsClass",
+          "change": "added",
+          "note": {
+            "en": "Public meta-class for custom URL settings.",
+            "fr": "Méta-classe publique pour les réglages URL personnalisés.",
+            "zh": "自定义 URL 设置的公开元类。",
+            "ru": "Public meta-class для custom URL settings."
+          }
+        },
+        {
+          "symbol": "THttpProxyServerSettings.CreateUrlSettings",
+          "change": "added",
+          "note": {
+            "en": "Protected virtual URL-settings factory.",
+            "fr": "Factory virtuelle protégée pour les réglages URL.",
+            "zh": "受保护虚拟 URL 设置工厂。",
+            "ru": "Защищённая virtual factory для настроек URL."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "520f98c81b328ea26a24fdbdd8c592ab2272f5ab",
+      "headline": {
+        "en": "Proxy servers can select their async HTTP class",
+        "fr": "Les proxies peuvent choisir leur classe HTTP asynchrone",
+        "zh": "代理服务器可选择异步 HTTP 类",
+        "ru": "Proxy server может выбрать async HTTP class"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.net.async publishes THttpAsyncServerClass and THttpProxyServer uses fHttpServerClass plus a virtual server-construction hook.",
+        "fr": "mormot.net.async publie THttpAsyncServerClass et THttpProxyServer utilise fHttpServerClass avec un hook virtuel.",
+        "zh": "mormot.net.async 发布 THttpAsyncServerClass，THttpProxyServer 使用 fHttpServerClass 与虚拟构造钩子。",
+        "ru": "mormot.net.async публикует THttpAsyncServerClass; THttpProxyServer использует fHttpServerClass и virtual hook."
+      },
+      "impact": {
+        "en": "Proxy implementations can inject a THttpAsyncServer descendant without replacing startup logic.",
+        "fr": "Les proxies peuvent injecter un descendant THttpAsyncServer sans remplacer tout le démarrage.",
+        "zh": "代理实现可注入 THttpAsyncServer 子类，无需替换完整启动逻辑。",
+        "ru": "Proxy implementation может внедрить THttpAsyncServer descendant без замены startup logic."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncServerClass",
+          "change": "added",
+          "note": {
+            "en": "Public meta-class for THttpAsyncServer descendants.",
+            "fr": "Méta-classe publique pour les descendants THttpAsyncServer.",
+            "zh": "THttpAsyncServer 子类的公开元类。",
+            "ru": "Public meta-class для descendants THttpAsyncServer."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "2b60aab98b1eb7fcab343c954113193b6108d740",
+      "headline": {
+        "en": "Async reset writes initial flags before publication",
+        "fr": "Le reset asynchrone écrit les drapeaux avant publication",
+        "zh": "异步重置在发布前写入初始标志",
+        "ru": "Async reset задаёт flags до публикации"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "TAsyncConnection.Create and Recycle assign internal fFlags directly before the connection becomes visible, replacing private ResetFlags.",
+        "fr": "TAsyncConnection.Create et Recycle assignent fFlags avant que la connexion soit visible, remplaçant ResetFlags.",
+        "zh": "TAsyncConnection.Create 与 Recycle 在连接可见前直接设置内部 fFlags，取代 ResetFlags。",
+        "ru": "TAsyncConnection.Create/Recycle напрямую задают fFlags до видимости соединения, заменяя ResetFlags."
+      },
+      "impact": {
+        "en": "No public API or application-code change is required.",
+        "fr": "Aucune API publique ni code applicatif ne change.",
+        "zh": "公开 API 与应用代码无需更改。",
+        "ru": "Public API и код приложений не меняются."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "397a7cbdbb1a88c606c45ac5341de409a8a251d9",
+      "headline": {
+        "en": "ARM async hot paths avoid unnecessary CAS",
+        "fr": "Les chemins asynchrones ARM évitent des CAS inutiles",
+        "zh": "ARM 异步热路径避免不必要的 CAS",
+        "ru": "ARM async hot paths избегают лишних CAS"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TPollAsyncConnection adds HasFlagFast for safe relaxed reads and retains CAS-based HasFlag only where acquire ordering is required.",
+        "fr": "TPollAsyncConnection ajoute HasFlagFast pour les lectures relâchées sûres et conserve HasFlag avec CAS lorsque l’ordre acquire est requis.",
+        "zh": "TPollAsyncConnection 新增 HasFlagFast 用于安全宽松读取，仅在需要 acquire 顺序时保留 CAS 的 HasFlag。",
+        "ru": "TPollAsyncConnection добавляет HasFlagFast для safe relaxed reads и оставляет CAS там, где нужен acquire ordering."
+      },
+      "impact": {
+        "en": "ARM servers reduce synchronization cost without changing the public connection API.",
+        "fr": "Les serveurs ARM réduisent le coût de synchronisation sans changer l’API publique.",
+        "zh": "ARM 服务器降低同步开销且不改变公开连接 API。",
+        "ru": "ARM servers уменьшают synchronization cost без изменения API."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.base",
+        "mormot.net.async"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "a64a7f9de969bbeeca9c068671cd54e769094dc3",
+      "headline": {
+        "en": "Async connection state moves into one atomic word",
+        "fr": "L’état asynchrone passe dans un mot atomique",
+        "zh": "异步连接状态迁移到单一原子字",
+        "ru": "Async state перенесён в одно atomic word"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "mormot.net.async replaces split flag sets with one aligned cardinal managed by atomic helpers; WebSocket write locking uses the same state word.",
+        "fr": "mormot.net.async remplace les ensembles séparés par un cardinal aligné géré atomiquement ; WebSocket utilise le même mot.",
+        "zh": "mormot.net.async 将分散标志集合替换为一个原子管理的对齐 cardinal；WebSocket 写锁也使用该状态字。",
+        "ru": "mormot.net.async заменяет split flag sets одним atomic aligned cardinal; WebSocket использует то же state word."
+      },
+      "impact": {
+        "en": "Concurrent close, GC, pending-read and processing transitions avoid races from direct byte-set access.",
+        "fr": "Les transitions concurrentes close, GC, lecture et traitement évitent les races des ensembles d’octets.",
+        "zh": "并发关闭、GC、待读取与处理状态避免直接字节集合访问竞态。",
+        "ru": "Concurrent close, GC, pending-read и processing избегают races прямого byte-set access."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.net.async",
+        "mormot.net.ws.async"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "a690a9f4854098626baf0d1aab8338fe23561ba1",
+      "headline": {
+        "en": "Core exposes 32-bit atomic flag helpers",
+        "fr": "Le cœur expose des helpers atomiques 32 bits",
+        "zh": "核心公开 32 位原子标志辅助函数",
+        "ru": "Core добавляет 32-bit atomic flag helpers"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.core.base adds LockedHas32 for mask snapshots and LockedSet32 for conditional atomic set and clear operations on aligned cardinals.",
+        "fr": "mormot.core.base ajoute LockedHas32 pour lire un masque et LockedSet32 pour modifier atomiquement un cardinal aligné.",
+        "zh": "mormot.core.base 新增 LockedHas32 用于掩码快照，LockedSet32 用于对齐 cardinal 的条件原子置位与清位。",
+        "ru": "mormot.core.base добавляет LockedHas32 для mask snapshot и LockedSet32 для conditional atomic set/clear."
+      },
+      "impact": {
+        "en": "Framework and application code can group related flags in one atomic word while preserving alignment.",
+        "fr": "Le framework et les applications peuvent regrouper les drapeaux dans un mot atomique aligné.",
+        "zh": "框架与应用可将相关标志集中在一个对齐原子字中。",
+        "ru": "Framework и приложения могут группировать flags в одном aligned atomic word."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.base"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "LockedHas32",
+          "change": "added"
+        },
+        {
+          "symbol": "LockedSet32",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "dd58836ad0a36ed4f6bf09d212e6703bd36e38de",
+      "headline": {
+        "en": "MVC static-cache fields now match their documentation",
+        "fr": "Les champs du cache statique MVC sont clarifiés",
+        "zh": "MVC 静态缓存字段说明更准确",
+        "ru": "MVC static-cache fields документированы точно"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "Comments for TMvcRunCacheStatic and ComputeStaticCache distinguish local FileName, in-memory Body, MIME Header and CRC32C Etag.",
+        "fr": "Les commentaires distinguent FileName local, Body en mémoire, Header MIME et Etag CRC32C.",
+        "zh": "注释区分本地 FileName、内存 Body、MIME Header 与 CRC32C Etag。",
+        "ru": "Комментарии различают local FileName, in-memory Body, MIME Header и CRC32C Etag."
+      },
+      "impact": {
+        "en": "No runtime behavior or application API changes.",
+        "fr": "Aucun comportement runtime ni API applicative ne change.",
+        "zh": "运行时行为与应用 API 不变。",
+        "ru": "Runtime behavior и application API не меняются."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.mvc"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "15891cd048b95fb65fc30760449428b4251ed735",
+      "headline": {
+        "en": "Custom MVC static bodies are served from memory",
+        "fr": "Le contenu statique MVC personnalisé vient de la mémoire",
+        "zh": "自定义 MVC 静态内容从内存提供",
+        "ru": "Custom MVC static bodies отдаются из памяти"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "AddStaticCache computes metadata from an optional file name, then clears cache.FileName so ProcessStatic returns Body instead of reading disk.",
+        "fr": "AddStaticCache calcule les métadonnées depuis un nom optionnel puis efface cache.FileName afin que ProcessStatic renvoie Body.",
+        "zh": "AddStaticCache 从可选文件名计算元数据，随后清空 cache.FileName，使 ProcessStatic 返回 Body 而非读取磁盘。",
+        "ru": "AddStaticCache вычисляет metadata по optional file name и очищает cache.FileName, чтобы ProcessStatic вернул Body."
+      },
+      "impact": {
+        "en": "Generated CSS, JavaScript and other custom static content now return cached bytes reliably.",
+        "fr": "Le CSS, JavaScript et autre contenu généré renvoient correctement les octets en cache.",
+        "zh": "生成的 CSS、JavaScript 与其他自定义静态内容可可靠返回缓存字节。",
+        "ru": "Generated CSS/JavaScript и другой custom content корректно возвращают cached bytes."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.core.mvc"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TMvcRunWithViews.AddStaticCache",
+          "change": "behaviour-changed",
+          "note": {
+            "en": "Supplied Body remains authoritative when aFileName is only a MIME hint.",
+            "fr": "Body reste prioritaire lorsque aFileName ne sert qu’au MIME.",
+            "zh": "aFileName 仅用于 MIME 时，Body 仍为权威内容。",
+            "ru": "Body остаётся источником данных, когда aFileName только MIME hint."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "06cd7dbc526cc9c7aa091c75e52589d52715590c",
+      "headline": {
+        "en": "Unicode JSON tests cover malformed escape boundaries",
+        "fr": "Les tests Unicode JSON couvrent les échappements invalides",
+        "zh": "Unicode JSON 测试覆盖错误转义边界",
+        "ru": "Unicode JSON tests покрывают malformed escapes"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "EncodeDecodeJSON adds UTF-8 boundaries, surrogate pairs, truncated escapes, invalid hexadecimal digits and structural-character cases.",
+        "fr": "EncodeDecodeJSON ajoute les limites UTF-8, les paires de surrogates, les échappements tronqués et les chiffres hexadécimaux invalides.",
+        "zh": "EncodeDecodeJSON 新增 UTF-8 边界、代理对、截断转义、无效十六进制与结构字符测试。",
+        "ru": "EncodeDecodeJSON добавляет UTF-8 boundaries, surrogate pairs, truncated escapes и invalid hex tests."
+      },
+      "impact": {
+        "en": "No application behavior changes; this commit verifies the following parser hardening.",
+        "fr": "Aucun comportement applicatif ne change ; ce commit vérifie le renforcement suivant.",
+        "zh": "应用行为不变；此提交验证后续解析器加固。",
+        "ru": "Поведение приложений не меняется; commit проверяет следующий parser fix."
+      },
+      "action": "none",
+      "units": [],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "43c2d3f7751680f6b169f8d2f47556fbb55f1db1",
+      "headline": {
+        "en": "Malformed Unicode escapes stop before out-of-bounds reads",
+        "fr": "Les échappements Unicode invalides s’arrêtent avant tout dépassement",
+        "zh": "错误 Unicode 转义在越界读取前停止",
+        "ru": "Malformed Unicode escapes не читают за границей"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "TGetJsonField.GetJsonField validates all four hexadecimal digits and bounds truncated surrogate sequences before decoding UTF-16 to UTF-8.",
+        "fr": "TGetJsonField.GetJsonField valide les quatre chiffres et borne les paires de surrogates tronquées avant décodage UTF-8.",
+        "zh": "TGetJsonField.GetJsonField 校验四个十六进制位，并在 UTF-16 转 UTF-8 前限制截断代理序列。",
+        "ru": "TGetJsonField.GetJsonField проверяет четыре hex digits и границы truncated surrogate sequences."
+      },
+      "impact": {
+        "en": "Malformed external JSON now fails cleanly instead of performing optimistic reads beyond an incomplete escape.",
+        "fr": "Le JSON externe mal formé échoue proprement sans lire au-delà d’un échappement incomplet.",
+        "zh": "损坏外部 JSON 会安全失败，不再越过不完整转义读取。",
+        "ru": "Malformed external JSON корректно отклоняется без чтения за incomplete escape."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.core.json"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "555cf6ef9ef05ccc8ab434d70c7dc138879fff4d",
+      "headline": {
+        "en": "MVC static files stop growing an unbounded memory cache",
+        "fr": "Les fichiers MVC ne remplissent plus un cache mémoire sans limite",
+        "zh": "MVC 静态文件不再无限增长内存缓存",
+        "ru": "MVC static files не растят безграничный memory cache"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "ProcessStatic returns regular files directly and invokes FillStaticFileContent only when FileName is empty; only generated Body values enter fStaticCache.",
+        "fr": "ProcessStatic renvoie directement les fichiers et n’appelle FillStaticFileContent que si FileName est vide ; seuls les Body générés entrent dans fStaticCache.",
+        "zh": "ProcessStatic 直接返回普通文件，仅在 FileName 为空时调用 FillStaticFileContent；只有生成的 Body 进入 fStaticCache。",
+        "ru": "ProcessStatic напрямую отдаёт files и вызывает FillStaticFileContent только при пустом FileName; кэшируется generated Body."
+      },
+      "impact": {
+        "en": "Long-running MVC servers no longer retain every requested disk file in RAM.",
+        "fr": "Les serveurs MVC longue durée ne conservent plus chaque fichier demandé en RAM.",
+        "zh": "长时间运行的 MVC 服务器不再把每个磁盘文件保留在 RAM。",
+        "ru": "Long-running MVC servers больше не удерживают каждый disk file в RAM."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.core.mvc",
+        "mormot.rest.mvc"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TMvcViewsAbstract.FillStaticFileContent",
+          "change": "behaviour-changed",
+          "note": {
+            "en": "Called only for custom resources whose FileName is empty.",
+            "fr": "Appelée uniquement pour les ressources personnalisées sans FileName.",
+            "zh": "仅对 FileName 为空的自定义资源调用。",
+            "ru": "Вызывается только для custom resources с пустым FileName."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "18cba36ccd8ae184a305b7e32b7d433cda3147de",
+      "headline": {
+        "en": "ECC DER and JWT decoding enforce buffer boundaries",
+        "fr": "Le décodage ECC DER et JWT respecte les limites du buffer",
+        "zh": "ECC DER 与 JWT 解码强制缓冲区边界",
+        "ru": "ECC DER и JWT decoding соблюдают границы буфера"
+      },
+      "category": "security",
+      "severity": "critical",
+      "what_changed": {
+        "en": "DerParse accepts exclusive PEnd bounds; DerToEcc and GetSignatureSecurityRaw pass logical ends, while SetSignatureSecurityRaw requires exact raw ECDSA length.",
+        "fr": "DerParse accepte PEnd exclusif ; DerToEcc et GetSignatureSecurityRaw passent la fin logique, et SetSignatureSecurityRaw exige la longueur ECDSA exacte.",
+        "zh": "DerParse 接受排他 PEnd；DerToEcc 与 GetSignatureSecurityRaw 传入逻辑末端，SetSignatureSecurityRaw 要求精确原始 ECDSA 长度。",
+        "ru": "DerParse принимает exclusive PEnd; DerToEcc/GetSignatureSecurityRaw передают logical end, SetSignatureSecurityRaw требует точную ECDSA length."
+      },
+      "impact": {
+        "en": "Truncated DER cannot read beyond the logical buffer, and JWS rejects DER bytes or wrong-length raw ECDSA signatures.",
+        "fr": "Le DER tronqué ne lit plus hors du buffer logique, et JWS rejette le DER ou les signatures ECDSA de mauvaise longueur.",
+        "zh": "截断 DER 不再读取逻辑缓冲区外，JWS 会拒绝 DER 字节或长度错误的原始 ECDSA 签名。",
+        "ru": "Truncated DER не читает за logical buffer, а JWS отвергает DER bytes и wrong-length raw ECDSA."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Upgrade affected services and rerun focused regression tests before production rollout.",
+        "fr": "Mettez à niveau les services concernés et rejouez les tests ciblés avant la production.",
+        "zh": "升级受影响服务，并在生产部署前重跑针对性回归测试。",
+        "ru": "Обновите затронутые сервисы и повторите focused regression tests перед production."
+      },
+      "units": [
+        "mormot.crypt.ecc",
+        "mormot.crypt.factory",
+        "mormot.crypt.jwt",
+        "mormot.crypt.secure"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "DerParse",
+          "change": "signature-changed",
+          "note": {
+            "en": "Optional exclusive PEnd bounds untrusted DER parsing.",
+            "fr": "PEnd exclusif optionnel borne le DER non fiable.",
+            "zh": "可选排他 PEnd 限制不可信 DER 解析。",
+            "ru": "Optional exclusive PEnd ограничивает untrusted DER."
+          }
+        },
+        {
+          "symbol": "SetSignatureSecurityRaw",
+          "change": "behaviour-changed",
+          "note": {
+            "en": "Wrong raw ECDSA lengths now return an empty result.",
+            "fr": "Les longueurs ECDSA invalides renvoient un résultat vide.",
+            "zh": "错误原始 ECDSA 长度现在返回空结果。",
+            "ru": "Wrong raw ECDSA length возвращает пустой результат."
+          }
+        }
+      ]
+    }
+  ]
+}
+
