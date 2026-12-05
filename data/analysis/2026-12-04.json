@@ -1,0 +1,2076 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-04",
+  "edition_title": {
+    "en": "HTTP servers handle early authentication rejection safely",
+    "fr": "Les serveurs HTTP sécurisent le rejet anticipé de l’authentification",
+    "zh": "HTTP 服务器修正提前拒绝认证时的连接处理",
+    "ru": "HTTP-серверы безопаснее обрабатывают ранний отказ в аутентификации"
+  },
+  "intro": {
+    "en": "Both HTTP socket servers change how they handle rejected uploads. DHCP reloads preserve the running scopes when validation fails, and new opt-in TCP relay and HTTP client controls land alongside stricter numeric parsing.",
+    "fr": "Les deux serveurs HTTP à sockets modifient le traitement des envois rejetés. DHCP préserve les plages actives en cas d’échec de validation ; de nouveaux réglages de relais TCP et de client HTTP accompagnent une conversion numérique plus stricte.",
+    "zh": "两类 HTTP 套接字服务器都改变了对被拒绝上传的处理。DHCP 验证失败时保留运行中的作用域，同时新增可选 TCP 中继与 HTTP 客户端控制，数字解析也更严格。",
+    "ru": "Оба сокетных HTTP-сервера меняют обработку отклонённых загрузок. DHCP сохраняет активные области при ошибке проверки; появились необязательные настройки TCP-реле и HTTP-клиента, а разбор чисел стал строже."
+  },
+  "tldr": {
+    "en": [
+      "Blocking and asynchronous servers tighten connection handling after an early 401.",
+      "DHCP validates reloads before switching scopes and persists temporary address holds.",
+      "ToInteger and ToCardinal are strict by default; the JWT path explicitly preserves fractional NumericDate support.",
+      "Plain TCP relay attachment and dialing are opt-in, as are new HTTP upload and retry controls."
+    ],
+    "fr": [
+      "Les serveurs bloquants et asynchrones corrigent la gestion des connexions après un 401 anticipé.",
+      "DHCP valide le rechargement avant de basculer et conserve les blocages temporaires d’adresses.",
+      "ToInteger et ToCardinal sont stricts par défaut ; le chemin JWT conserve explicitement les NumericDate fractionnaires.",
+      "L’attachement et la connexion de relais TCP en clair sont optionnels, comme les réglages d’envoi et de relance HTTP."
+    ],
+    "zh": [
+      "阻塞式与异步服务器修正提前返回 401 后的连接处理。",
+      "DHCP 在切换作用域前验证重载，并持久化地址临时保留。",
+      "ToInteger 和 ToCardinal 默认严格解析；JWT 路径显式保留小数 NumericDate 支持。",
+      "纯 TCP 中继绑定和连接为可选功能，新的 HTTP 上传及重试控制也是如此。"
+    ],
+    "ru": [
+      "Блокирующий и асинхронный серверы исправляют обработку соединений после раннего 401.",
+      "DHCP проверяет конфигурацию перед переключением и сохраняет временные блокировки адресов.",
+      "ToInteger и ToCardinal стали строгими по умолчанию; JWT по-прежнему принимает дробные NumericDate.",
+      "Подключение обычного TCP-реле и новые параметры отправки и повтора HTTP включаются по выбору."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Stage the edition head c577a252e029c3a9c49c862b32f713a3287bb348 (2.4.18434), especially for exposed HTTP socket servers. Check rejected uploads on the enabled backend, test DHCP reloads with existing leases, and audit uses of ToInteger and ToCardinal that accept suffixes. No superseded_by records identify a later landing target or an avoid range.",
+    "fr": "Testez d’abord la révision c577a252e029c3a9c49c862b32f713a3287bb348 (2.4.18434), surtout pour les serveurs HTTP à sockets exposés. Vérifiez les envois refusés sur le serveur utilisé, le rechargement DHCP avec des baux en cours et les appels à ToInteger et ToCardinal qui acceptent des suffixes. Aucun superseded_by ne signale de révision ultérieure à privilégier ni de plage à éviter.",
+    "zh": "建议先在预发布环境测试本期头提交 c577a252e029c3a9c49c862b32f713a3287bb348（2.4.18434），尤其是公开 HTTP 套接字服务器。检查所用后端拒绝上传的行为、存在租约时的 DHCP 重载，以及允许后缀的 ToInteger 和 ToCardinal 调用。没有 superseded_by 记录支持推荐更晚修订或避开某个范围。",
+    "ru": "Сначала проверьте ревизию c577a252e029c3a9c49c862b32f713a3287bb348 (2.4.18434) на стенде, особенно для открытых сокетных HTTP-серверов. Проверьте отклонённые загрузки, перечитывание DHCP с действующей арендой и вызовы ToInteger и ToCardinal, допускающие суффиксы. В superseded_by нет указаний на более позднюю целевую ревизию или диапазон, которого нужно избегать."
+  },
+  "entries": [
+    {
+      "sha": "c577a252e029c3a9c49c862b32f713a3287bb348",
+      "headline": {
+        "en": "DHCP keeps serving after a rejected reload",
+        "fr": "DHCP continue de servir après un rechargement rejeté",
+        "zh": "DHCP 在重载被拒后继续服务",
+        "ru": "DHCP продолжает работу после отклонения конфигурации"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDhcpProcess.Setup restores prior scopes and the modification counter on failed validation.",
+        "fr": "TDhcpProcess.Setup restaure les anciens périmètres et le compteur de modifications si la validation échoue.",
+        "zh": "TDhcpProcess.Setup 在验证失败时恢复原有作用域与修改计数。",
+        "ru": "TDhcpProcess.Setup при ошибке проверки восстанавливает прежние области и счётчик изменений."
+      },
+      "impact": {
+        "en": "A rejected live reload can leave a Delphi/FPC DHCP service serving its existing clients with the preceding scopes and leases.",
+        "fr": "Un rechargement refusé laisse le serveur DHCP Delphi/FPC servir ses clients avec les anciennes plages et les anciens baux.",
+        "zh": "实时重载失败后，Delphi/FPC DHCP 服务仍可用原作用域和租约服务现有客户端。",
+        "ru": "При отклонении новой конфигурации DHCP на Delphi/FPC продолжает обслуживать клиентов со старыми областями и арендой."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TDhcpProcess.Setup",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "5ff1c9bcb67501b783f358b6a2abb9195d9538ee",
+      "headline": {
+        "en": "Sorted DHCP ranges let lookup stop earlier",
+        "fr": "Le tri des plages DHCP accélère l’arrêt de la recherche",
+        "zh": "DHCP 范围排序后可提前结束查找",
+        "ru": "Сортировка диапазонов DHCP сокращает поиск"
+      },
+      "category": "performance",
+      "severity": "low",
+      "what_changed": {
+        "en": "OrderScopePools reorders ranges together with their selectors; lookup stops once the next minimum exceeds the address.",
+        "fr": "OrderScopePools trie les plages avec leurs sélecteurs ; la recherche s’arrête au premier minimum supérieur à l’adresse.",
+        "zh": "OrderScopePools 同步重排地址范围与选择器；下个下界超过目标时停止查找。",
+        "ru": "OrderScopePools сортирует диапазоны вместе с селекторами; поиск останавливается, когда следующий минимум выше адреса."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "6095b556d486f66f3e3f678f0bad18f29891ff55",
+      "headline": {
+        "en": "DHCP address holds survive lease-file reloads",
+        "fr": "Les mises en réserve DHCP survivent au rechargement des baux",
+        "zh": "DHCP 地址保留可随租约文件恢复",
+        "ru": "DHCP сохраняет блокировки адресов в файле аренды"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDhcpProcess persists active anonymous holds as lease-file comments and tracks changes to leases and reservations.",
+        "fr": "TDhcpProcess conserve les mises en réserve anonymes actives en commentaires du fichier de baux et suit les modifications.",
+        "zh": "TDhcpProcess 将活跃的匿名地址保留写为租约文件注释，并跟踪租约和预留变更。",
+        "ru": "TDhcpProcess записывает действующие анонимные блокировки в комментарии файла и отслеживает изменения аренды."
+      },
+      "impact": {
+        "en": "Restarting a Delphi/FPC DHCP service from its lease file can now restore holds that keep retired or quarantined addresses out of circulation.",
+        "fr": "Après redémarrage depuis le fichier de baux, DHCP sous Delphi/FPC peut restaurer les blocages des adresses retirées ou en quarantaine.",
+        "zh": "Delphi/FPC DHCP 服务重启读取租约文件时可恢复保留状态，使移除或隔离的地址不被重新分配。",
+        "ru": "После перезапуска из файла аренды DHCP на Delphi/FPC может восстановить блокировки выведенных или карантинных адресов."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "72d98c4c4a89fc7941db251db51fd4480b261672",
+      "headline": {
+        "en": "Keep-alive tests avoid waiting on unused replies",
+        "fr": "Les tests keep-alive évitent une attente inutile",
+        "zh": "Keep-alive 测试避免等待无用响应",
+        "ru": "Тесты keep-alive убирают лишнее ожидание"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoHttpKeepAliveOptions adjusts fixture shutdown and request handling to finish sooner.",
+        "fr": "DoHttpKeepAliveOptions ajuste la fin du scénario et le traitement des requêtes pour terminer plus vite.",
+        "zh": "DoHttpKeepAliveOptions 调整测试端关闭和请求处理以缩短执行时间。",
+        "ru": "DoHttpKeepAliveOptions меняет завершение соединения и обработку тестовых запросов."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "42a3de4594966ef3e19b0d9994f5b0f873dc2438",
+      "headline": {
+        "en": "Static and dynamic DHCP leases share response handling",
+        "fr": "Baux DHCP statiques et dynamiques partagent le traitement des réponses",
+        "zh": "DHCP 静态和动态租约共用响应处理",
+        "ru": "Статическая и динамическая аренда DHCP используют общую обработку"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "DHCP shares lease updates, retains holds for retired ranges and writes infinite leases with the dnsmasq zero-expiry convention.",
+        "fr": "DHCP mutualise les mises à jour, conserve les adresses retirées et écrit les baux infinis avec l’expiration zéro de dnsmasq.",
+        "zh": "DHCP 共用租约更新逻辑，保留移除范围内的占用地址，并按 dnsmasq 约定以零表示永久租约。",
+        "ru": "DHCP унифицирует обновление аренды, сохраняет блокировки выведенных адресов и пишет нулевой срок для бессрочной аренды dnsmasq."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "b0937be05a431fb242bfb665d10dba07d5a02be5",
+      "headline": {
+        "en": "Cancelling a pending TCP relay dial closes the frontend",
+        "fr": "Annuler une connexion de relais TCP ferme le socket frontal",
+        "zh": "取消待完成的 TCP 中继连接会关闭前端",
+        "ru": "Отмена подключения TCP-реле закрывает входной сокет"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncRelayDialConnection owns the frontend until connection completion; shutdown and completion cannot both claim it.",
+        "fr": "TAsyncRelayDialConnection possède le socket frontal jusqu’à la fin de la connexion ; annulation et fin de connexion ne peuvent pas le récupérer deux fois.",
+        "zh": "TAsyncRelayDialConnection 在连接完成前持有前端；停止和连接完成不会同时取得它。",
+        "ru": "TAsyncRelayDialConnection владеет входным сокетом до завершения подключения; отмена и завершение не могут забрать его одновременно."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "554d1c148fcf67b16963a93ecabf8742a9e6b9bd",
+      "headline": {
+        "en": "Document the blocking server’s Digest authentication constraint",
+        "fr": "La contrainte Digest du serveur bloquant est documentée",
+        "zh": "文档说明阻塞式服务器的 Digest 限制",
+        "ru": "Описано ограничение Digest в блокирующем сервере"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "A comment in THttpServerSocket.GetRequest explains why Digest clients should authenticate with GET or HEAD first.",
+        "fr": "Un commentaire dans THttpServerSocket.GetRequest explique pourquoi un client Digest doit d’abord s’authentifier avec GET ou HEAD.",
+        "zh": "THttpServerSocket.GetRequest 的注释解释为何 Digest 客户端应先用 GET 或 HEAD 认证。",
+        "ru": "Комментарий в THttpServerSocket.GetRequest объясняет, почему клиенту Digest сначала нужен GET или HEAD."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.server"
+      ]
+    },
+    {
+      "sha": "93325dd3df1b0cdcacdb3abaf2deab1a1a0a66bc",
+      "headline": {
+        "en": "Removing a DHCP reservation no longer releases an active address",
+        "fr": "Supprimer une réservation DHCP ne libère plus une adresse active",
+        "zh": "删除 DHCP 预留不再释放活跃地址",
+        "ru": "Удаление резерва DHCP больше не освобождает занятый адрес"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDhcpPool.RemoveStatic preserves outstanding OFFER and ACK expiry as an address hold instead of recycling immediately.",
+        "fr": "TDhcpPool.RemoveStatic conserve l’échéance des OFFER et ACK en cours en réservant l’adresse au lieu de la recycler immédiatement.",
+        "zh": "TDhcpPool.RemoveStatic 按已有 OFFER 和 ACK 的到期时间保留地址，不立即回收。",
+        "ru": "TDhcpPool.RemoveStatic удерживает адрес до истечения действующих OFFER и ACK вместо немедленной выдачи."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "6502f7aa5b2a4feee77ce700cb061d50c905f784",
+      "headline": {
+        "en": "DHCP validates a lease import before replacing live leases",
+        "fr": "DHCP valide les baux importés avant de remplacer les baux actifs",
+        "zh": "DHCP 在替换活跃租约前验证导入文件",
+        "ru": "DHCP проверяет импорт до замены действующих аренд"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDhcpProcess.LoadFromText stages entries before applying them; a FileName assigned before Setup waits for the configured ranges.",
+        "fr": "TDhcpProcess.LoadFromText prépare les entrées avant application ; un FileName défini avant Setup attend la configuration des plages.",
+        "zh": "TDhcpProcess.LoadFromText 先暂存导入条目；在 Setup 前设置的 FileName 等待地址范围就绪。",
+        "ru": "TDhcpProcess.LoadFromText проверяет записи до применения; FileName, заданный до Setup, ждёт настройки диапазонов."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TDhcpProcess.LoadFromText",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "6d801a669cb3d7aabe1219ec0532b8f569b00913",
+      "headline": {
+        "en": "Unauthorized upload tests cover both body framings",
+        "fr": "Les tests d’envoi non autorisé couvrent les deux délimitations",
+        "zh": "未授权上传测试覆盖两种请求体格式",
+        "ru": "Тесты отклонённых загрузок покрывают два способа передачи тела"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoHttpUnauthorized adds body fixtures with Content-Length and chunked transfer encoding.",
+        "fr": "DoHttpUnauthorized ajoute des scénarios avec Content-Length et un encodage par blocs.",
+        "zh": "DoHttpUnauthorized 增加 Content-Length 和分块传输的请求体用例。",
+        "ru": "DoHttpUnauthorized добавляет примеры с Content-Length и передачей по частям."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "b6f1873ce7de36a7bafcf221d4f0e9df0d57d40e",
+      "headline": {
+        "en": "Blocking HTTP closes unsafe connections after early 401",
+        "fr": "HTTP bloquant ferme les connexions non réutilisables après un 401 anticipé",
+        "zh": "阻塞式 HTTP 在提前返回 401 后关闭不可复用的连接",
+        "ru": "Блокирующий HTTP закрывает соединение после раннего 401"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpServerSocket closes on early 401 when it cannot safely reuse the connection, including when a request body remains unread.",
+        "fr": "THttpServerSocket ferme après un 401 anticipé lorsque la connexion ne peut pas être réutilisée, notamment si le corps n’a pas été lu.",
+        "zh": "若提前返回 401 后无法安全复用连接（例如请求体尚未读），THttpServerSocket 会关闭连接。",
+        "ru": "THttpServerSocket закрывает соединение после раннего 401, если его нельзя повторно использовать, в том числе при непрочитанном теле."
+      },
+      "impact": {
+        "en": "Delphi and FPC threaded THttpServer users may see reconnects after rejected uploads; clients using connection-bound Digest should authenticate before uploading.",
+        "fr": "Sous Delphi et FPC, THttpServer peut fermer la connexion après un envoi refusé ; les clients Digest doivent s’authentifier avant l’envoi.",
+        "zh": "Delphi/FPC 的 THttpServer 拒绝上传后可能断开连接；与连接绑定的 Digest 客户端应先认证再上传。",
+        "ru": "THttpServer на Delphi и FPC может закрывать соединение после отказа при загрузке; клиентам Digest стоит аутентифицироваться до отправки."
+      },
+      "action": "upgrade-recommended",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.server"
+      ],
+      "action_detail": {
+        "en": "Stage the update and verify that clients can reconnect and authenticate before uploading on the blocking server.",
+        "fr": "Déployez d’abord en préproduction et vérifiez que les clients se reconnectent et s’authentifient avant l’envoi.",
+        "zh": "先在预发布环境更新，验证阻塞式服务器的客户端可重连并在上传前完成认证。",
+        "ru": "Проверьте на стенде повторное подключение и аутентификацию до загрузки на блокирующем сервере."
+      }
+    },
+    {
+      "sha": "8c89587175fee452fd5d9408bb407a6a35960e16",
+      "headline": {
+        "en": "DHCP rejects reservations that conflict with live leases",
+        "fr": "DHCP refuse les réservations incompatibles avec les baux actifs",
+        "zh": "DHCP 拒绝与活跃租约冲突的预留",
+        "ru": "DHCP отклоняет резервы, конфликтующие с активной арендой"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDhcpPool.AddStatic checks other pools in the scope for active leases, quarantines and duplicate reservations.",
+        "fr": "TDhcpPool.AddStatic contrôle les baux actifs, quarantaines et réservations en double dans les autres plages du périmètre.",
+        "zh": "TDhcpPool.AddStatic 检查同一作用域内其他地址池中的活跃租约、隔离地址和重复预留。",
+        "ru": "TDhcpPool.AddStatic проверяет активную аренду, карантин и дубли резервов в других пулах области."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "620579b1ab066e740a3b367092343abdc5d8b612",
+      "headline": {
+        "en": "Async HTTP keeps rejected bodies out of the next request",
+        "fr": "HTTP asynchrone sépare le corps rejeté de la requête suivante",
+        "zh": "异步 HTTP 不再将被拒请求体带入下一请求",
+        "ru": "Асинхронный HTTP отделяет отклонённое тело от следующего запроса"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpAsyncServerConnection bounds discarded bodies and reuses a connection only after complete consumption; early Expect rejection closes it.",
+        "fr": "THttpAsyncServerConnection borne la lecture des corps rejetés et ne réutilise la connexion qu’après lecture complète ; un refus anticipé avec Expect la ferme.",
+        "zh": "THttpAsyncServerConnection 限量丢弃请求体，仅在完整读取后复用连接；提前拒绝 Expect 时关闭连接。",
+        "ru": "THttpAsyncServerConnection ограничивает чтение отброшенного тела и повторно использует соединение только после полного чтения; ранний отказ Expect закрывает его."
+      },
+      "impact": {
+        "en": "Delphi and FPC THttpAsyncServer services retain HTTP connection reuse only when the rejected body is fully handled; clients can observe a close on some rejected uploads.",
+        "fr": "THttpAsyncServer sous Delphi et FPC ne réutilise la connexion qu’une fois le corps traité ; certains envois refusés peuvent donc être suivis d’une fermeture.",
+        "zh": "Delphi/FPC 的 THttpAsyncServer 仅在处理完被拒绝的请求体后复用连接；某些被拒上传会遇到连接关闭。",
+        "ru": "THttpAsyncServer на Delphi и FPC повторно использует соединение только после обработки отклонённого тела; часть отклонённых загрузок завершится закрытием."
+      },
+      "action": "upgrade-recommended",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http"
+      ],
+      "action_detail": {
+        "en": "Stage the update and verify rejection and connection reuse with your existing authentication and upload tests.",
+        "fr": "Déployez d’abord en préproduction et vérifiez les refus et la réutilisation des connexions avec vos tests d’authentification et d’envoi.",
+        "zh": "先在预发布环境更新，并用既有认证和上传测试验证拒绝及连接复用行为。",
+        "ru": "Проверьте на стенде отказы и повторное использование соединения существующими тестами аутентификации и загрузки."
+      }
+    },
+    {
+      "sha": "359ea379d3f3fa615edb9d989084b0c29c0172f9",
+      "headline": {
+        "en": "Relay tests wait for subscriptions to become active",
+        "fr": "Les tests de relais attendent l’activation des abonnements",
+        "zh": "中继测试等待订阅就绪",
+        "ru": "Тесты реле дожидаются готовности подписок"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoTcpRelayWork adds event-based synchronization around the test subscription.",
+        "fr": "DoTcpRelayWork synchronise l’inscription du socket de test à l’aide d’un événement.",
+        "zh": "DoTcpRelayWork 使用事件同步测试套接字的订阅过程。",
+        "ru": "DoTcpRelayWork синхронизирует подписку тестового сокета через событие."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "d10361adf813dba2cd3dc6e7b48e4484ccbcbcf7",
+      "headline": {
+        "en": "DHCP checks static MAC reservations before dynamic leases",
+        "fr": "DHCP cherche les réservations MAC avant les baux dynamiques",
+        "zh": "DHCP 先查静态 MAC 预留再查动态租约",
+        "ru": "DHCP проверяет статический MAC до динамической аренды"
+      },
+      "category": "performance",
+      "severity": "low",
+      "what_changed": {
+        "en": "TDhcpPool.FindMac searches static reservations first, then the active dynamic entry array.",
+        "fr": "TDhcpPool.FindMac cherche d’abord dans les réservations statiques puis dans le tableau des baux dynamiques actifs.",
+        "zh": "TDhcpPool.FindMac 先搜索静态预留，再搜索活跃动态租约表。",
+        "ru": "TDhcpPool.FindMac сначала ищет статический резерв, затем запись в массиве динамической аренды."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "242c91c630028e5284cd093737e3c0f5404cec10",
+      "headline": {
+        "en": "DHCP tightens packet bounds and prepares pools in stages",
+        "fr": "DHCP renforce le bornage des paquets et sépare la préparation des plages",
+        "zh": "DHCP 加强报文边界检查并分阶段准备地址池",
+        "ru": "DHCP проверяет границы пакета и разделяет подготовку пулов"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "DhcpParse and DhcpClient handle PAD options explicitly; scope setup separates range initialization from pool content.",
+        "fr": "DhcpParse et DhcpClient traitent explicitement les options PAD ; la configuration construit les plages avant leur contenu.",
+        "zh": "DhcpParse 和 DhcpClient 显式处理 PAD 选项；配置初始化将地址范围与池内容分开。",
+        "ru": "DhcpParse и DhcpClient отдельно обрабатывают PAD; настройка сначала готовит диапазоны, затем содержимое пулов."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "8b2d6624db85ff408ba08ec748be8b0e8fd625c7",
+      "headline": {
+        "en": "Test console separates raised and intercepted exceptions",
+        "fr": "La console de test distingue les exceptions levées et interceptées",
+        "zh": "测试控制台区分抛出与拦截的异常",
+        "ru": "Консоль тестов разделяет поднятое и перехваченное исключения"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "TSynTests.Run prints the caught exception and the last intercepted exception on separate lines.",
+        "fr": "TSynTests.Run affiche sur deux lignes l’exception capturée et la dernière exception interceptée.",
+        "zh": "TSynTests.Run 分行显示捕获到的异常和最后拦截的异常。",
+        "ru": "TSynTests.Run выводит пойманное и последнее перехваченное исключения на разных строках."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.test"
+      ]
+    },
+    {
+      "sha": "17421f2f991846316176196d8ac720d2c489c02a",
+      "headline": {
+        "en": "DHCP loads persisted metrics outside the setup write lock",
+        "fr": "DHCP charge les métriques persistées hors du verrou d’écriture",
+        "zh": "DHCP 在设置写锁之外加载持久化指标",
+        "ru": "DHCP загружает метрики вне блокировки записи"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "TDhcpProcess.Setup moves metrics loading outside the scope write lock; TDhcpPoolSettings.Destroy frees nested rules.",
+        "fr": "TDhcpProcess.Setup charge les métriques hors du verrou d’écriture ; TDhcpPoolSettings.Destroy libère les règles imbriquées.",
+        "zh": "TDhcpProcess.Setup 在作用域写锁外加载指标；TDhcpPoolSettings.Destroy 释放嵌套规则。",
+        "ru": "TDhcpProcess.Setup загружает метрики вне блокировки записи; TDhcpPoolSettings.Destroy освобождает вложенные правила."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "322022d16e0f27037cabbd57d964a0efd856947e",
+      "headline": {
+        "en": "DHCP helper cases no longer appear as separate console tests",
+        "fr": "Les cas auxiliaires DHCP ne s’affichent plus séparément",
+        "zh": "DHCP 辅助用例不再单独出现在控制台",
+        "ru": "Вспомогательные проверки DHCP убраны из отдельного вывода"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DHCP test helpers move out of the published test-method section of TNetworkProtocols.",
+        "fr": "Les méthodes auxiliaires DHCP quittent la section publiée de TNetworkProtocols.",
+        "zh": "DHCP 辅助方法移出 TNetworkProtocols 的 published 测试方法区。",
+        "ru": "Вспомогательные методы DHCP перенесены из секции published класса TNetworkProtocols."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "6e6228c32a30d64387e22208599bebf0a91d3413",
+      "headline": {
+        "en": "Redundant DHCP shutdown test coverage is removed",
+        "fr": "Une couverture redondante de l’arrêt DHCP est retirée",
+        "zh": "删除冗余的 DHCP 停止测试",
+        "ru": "Удалена избыточная проверка остановки DHCP"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoDhcpServerShutdown loses the extra stress coverage; framework sources are untouched.",
+        "fr": "DoDhcpServerShutdown perd le scénario de stress supplémentaire ; le framework ne change pas.",
+        "zh": "DoDhcpServerShutdown 移除额外压力测试；框架源码不变。",
+        "ru": "Из DoDhcpServerShutdown убран дополнительный стресс-сценарий; код фреймворка не меняется."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "3c3e67e76a9feb6104cd23dc2df564b2e653e092",
+      "headline": {
+        "en": "A TCP relay can dial its upstream asynchronously",
+        "fr": "Un relais TCP peut joindre l’amont de façon asynchrone",
+        "zh": "TCP 中继可异步连接上游",
+        "ru": "TCP-реле может асинхронно подключаться к серверу"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncConnections.DialTcpRelay accepts a resolved address and takes frontend ownership only after acceptance; nrOk means dialing started.",
+        "fr": "TAsyncConnections.DialTcpRelay reçoit une adresse résolue et prend possession du socket frontal après acceptation ; nrOk indique le début de la connexion.",
+        "zh": "TAsyncConnections.DialTcpRelay 接收已解析地址，在接受后接管前端；nrOk 表示已发起连接。",
+        "ru": "TAsyncConnections.DialTcpRelay принимает разрешённый адрес и забирает входной сокет после принятия; nrOk означает начало подключения."
+      },
+      "impact": {
+        "en": "Delphi/FPC callers must not reuse aFront after this method takes it, and must not interpret nrOk as a completed upstream connection.",
+        "fr": "Sous Delphi/FPC, ne réutilisez pas aFront après son transfert et ne traitez pas nrOk comme une connexion amont déjà établie.",
+        "zh": "Delphi/FPC 调用方在 aFront 被接管后不可继续使用它，也不可把 nrOk 当作上游已连接。",
+        "ru": "Код Delphi/FPC не должен использовать aFront после передачи владения или считать nrOk завершённым подключением."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TAsyncConnections.DialTcpRelay",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "b68887ed9d6d24afb8cbeef1c3247e44bb66f06e",
+      "headline": {
+        "en": "HTTP client removes a local initialization warning",
+        "fr": "Le client HTTP corrige un avertissement d’initialisation locale",
+        "zh": "HTTP 客户端消除局部变量初始化警告",
+        "ru": "Клиент HTTP устраняет предупреждение об инициализации"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "RequestInternal initializes loerr explicitly, and an INI test detector is simplified.",
+        "fr": "RequestInternal initialise loerr explicitement et simplifie une vérification d’un test INI.",
+        "zh": "RequestInternal 显式初始化 loerr，另简化一项 INI 测试检查。",
+        "ru": "RequestInternal явно инициализирует loerr; также упрощена проверка в тесте INI."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client"
+      ]
+    },
+    {
+      "sha": "ba7339e331bd7d2a4653f2b0644ac15a4c06b409",
+      "headline": {
+        "en": "HTTP proxy connections keep the requested origin address",
+        "fr": "Les connexions HTTP via proxy gardent l’adresse d’origine",
+        "zh": "HTTP 代理连接保留请求的源站地址",
+        "ru": "HTTP-клиент сохраняет адрес целевого сервера при работе через прокси"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpClientSocket.OpenBind copies the origin host and port before opening the proxy, then restores them afterwards.",
+        "fr": "THttpClientSocket.OpenBind copie l’hôte et le port d’origine avant d’ouvrir le proxy, puis les rétablit.",
+        "zh": "THttpClientSocket.OpenBind 在连接代理前复制源站主机和端口，之后恢复它们。",
+        "ru": "THttpClientSocket.OpenBind сохраняет исходные хост и порт перед открытием прокси, затем восстанавливает их."
+      },
+      "impact": {
+        "en": "Delphi/FPC HTTP clients using a proxy preserve the intended origin identity across reconnects that reuse these fields.",
+        "fr": "Les clients HTTP Delphi/FPC derrière un proxy conservent l’identité du serveur d’origine lors des reconnexions qui réutilisent ces champs.",
+        "zh": "走代理的 Delphi/FPC HTTP 客户端在复用这些字段重连时仍保留目标源站。",
+        "ru": "HTTP-клиенты Delphi/FPC через прокси сохраняют целевой сервер при повторном соединении, использующем эти поля."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpClientSocket.OpenBind",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "9cf66e0be541bd84fd8a9350ff851abf987860c1",
+      "headline": {
+        "en": "TCP relay validation distinguishes TCP from connected UDP",
+        "fr": "Le relais distingue TCP d’un socket UDP connecté",
+        "zh": "TCP 中继校验可区分 TCP 和已连接 UDP",
+        "ru": "TCP-реле отличает TCP от подключённого UDP"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TNetSocketWrap.GetTcpPeer checks for a connected TCP/IPv4 or TCP/IPv6 socket and is used by StartTcpRelay.",
+        "fr": "TNetSocketWrap.GetTcpPeer vérifie que le socket est connecté en TCP IPv4 ou IPv6 et sert à StartTcpRelay.",
+        "zh": "TNetSocketWrap.GetTcpPeer 验证已连接的 IPv4 或 IPv6 TCP 套接字，并由 StartTcpRelay 调用。",
+        "ru": "TNetSocketWrap.GetTcpPeer проверяет подключённый TCP-сокет IPv4 или IPv6 и используется в StartTcpRelay."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TNetSocketWrap.GetTcpPeer",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "fe8aba00aa5082b1cc9cb4e575e085028c5a7e3b",
+      "headline": {
+        "en": "Two connected TCP sockets can be handed to the relay",
+        "fr": "Deux sockets TCP connectés peuvent être confiés au relais",
+        "zh": "两个已连接 TCP 套接字可交给中继",
+        "ru": "Реле принимает два подключённых TCP-сокета"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncConnections.StartTcpRelay takes two unregistered plain TCP sockets; rejected validation leaves ownership with the caller.",
+        "fr": "TAsyncConnections.StartTcpRelay prend deux sockets TCP non inscrits ; un rejet à la validation les laisse à l’appelant.",
+        "zh": "TAsyncConnections.StartTcpRelay 接收两个未注册的纯 TCP 套接字；校验拒绝时所有权仍归调用者。",
+        "ru": "TAsyncConnections.StartTcpRelay принимает два незарегистрированных TCP-сокета; при отказе проверки они остаются у вызывающего кода."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TAsyncConnections.StartTcpRelay",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "aaa522581d83b64e8fad28640dd43dc7bd01b7a7",
+      "headline": {
+        "en": "Async connections test multiple flags in one snapshot",
+        "fr": "Les connexions asynchrones testent plusieurs drapeaux en une lecture",
+        "zh": "异步连接通过一次快照检查多个标志",
+        "ru": "Асинхронное соединение проверяет несколько флагов одним снимком"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "TPollAsyncConnection.HasAnyFlag tests a set of flags against one snapshot, with atomic access where required.",
+        "fr": "TPollAsyncConnection.HasAnyFlag teste un ensemble de drapeaux sur un seul instantané, avec accès atomique si nécessaire.",
+        "zh": "TPollAsyncConnection.HasAnyFlag 对一次快照检查一组标志，必要时执行原子读取。",
+        "ru": "TPollAsyncConnection.HasAnyFlag проверяет набор флагов по одному снимку, при необходимости читая его атомарно."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "b1f2933921549d6d224eb532a23453401639db92",
+      "headline": {
+        "en": "INI settings scenarios have more regression coverage",
+        "fr": "Les scénarios de paramètres INI sont mieux couverts",
+        "zh": "INI 设置场景获得更多回归测试",
+        "ru": "Расширены регрессионные проверки настроек INI"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "TTestCoreBase.IniFiles adds a TSynJsonFileSettings fixture for reading and updating INI settings.",
+        "fr": "TTestCoreBase.IniFiles ajoute un scénario TSynJsonFileSettings pour lire et modifier les paramètres INI.",
+        "zh": "TTestCoreBase.IniFiles 增加 TSynJsonFileSettings 的 INI 读取和更新测试。",
+        "ru": "TTestCoreBase.IniFiles добавляет сценарий чтения и обновления INI через TSynJsonFileSettings."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "2bfbba3128cedeaebd75b67582a01ace41522823",
+      "headline": {
+        "en": "Async subscriptions claim flags before notifying the poller",
+        "fr": "Les abonnements asynchrones réservent les drapeaux avant le poller",
+        "zh": "异步订阅先设置状态标志再通知轮询器",
+        "ru": "Асинхронная подписка устанавливает флаг до передачи сокета"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "SetReadInterest and SubscribeConnection claim read or write flags first and clear them if subscription fails.",
+        "fr": "SetReadInterest et SubscribeConnection réservent les drapeaux de lecture ou d’écriture puis les effacent si l’inscription échoue.",
+        "zh": "SetReadInterest 和 SubscribeConnection 先占用读写标志，订阅失败时撤销。",
+        "ru": "SetReadInterest и SubscribeConnection сначала устанавливают флаги чтения или записи и снимают их при отказе."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "67d93df5f6fe4f483e975bbc0912b8e74c454b6e",
+      "headline": {
+        "en": "INI settings updates keep standalone comments",
+        "fr": "La mise à jour des paramètres INI conserve les commentaires isolés",
+        "zh": "INI 设置更新保留独立注释",
+        "ru": "При обновлении INI сохраняются отдельные комментарии"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSynJsonFileSettings updates keys in existing simple INI sections, keeping standalone comments and unknown keys.",
+        "fr": "TSynJsonFileSettings modifie les clés des sections INI simples sans supprimer les commentaires isolés ni les clés inconnues.",
+        "zh": "TSynJsonFileSettings 就地更新简单 INI 段的键，保留独立注释与未识别的键。",
+        "ru": "TSynJsonFileSettings обновляет ключи простых разделов INI, сохраняя отдельные комментарии и неизвестные ключи."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can round-trip simple INI settings without converting the file to JSON or discarding unrelated keys on the updated path.",
+        "fr": "Les services Delphi et FPC peuvent relire puis enregistrer un INI simple sans le convertir en JSON ni perdre les clés non concernées sur ce chemin.",
+        "zh": "Delphi 和 FPC 服务可在更新路径上读写简单 INI 文件，无需转为 JSON 或删除无关键。",
+        "ru": "Сервисы Delphi и FPC могут перечитывать и сохранять простые INI без превращения их в JSON или удаления посторонних ключей."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.fmt"
+      ]
+    },
+    {
+      "sha": "c90d70a6865f810dc54471787abd8811737cddcb",
+      "headline": {
+        "en": "Tracked TCP endpoints gain a relay read path",
+        "fr": "Les sockets TCP suivis gagnent un chemin de lecture pour le relais",
+        "zh": "受跟踪的 TCP 端点接入中继读取路径",
+        "ru": "Отслеживаемые TCP-сокеты получили путь чтения для реле"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "StartRelay attaches two tracked plain TCP connections and routes read readiness to the relay’s bounded directional slots.",
+        "fr": "StartRelay associe deux connexions TCP suivies et dirige leurs lectures vers les tampons bornés de chaque sens.",
+        "zh": "StartRelay 关联两条受跟踪的纯 TCP 连接，并将读就绪交给按方向划分的有界中继槽。",
+        "ru": "StartRelay связывает два отслеживаемых TCP-соединения и направляет готовность чтения в ограниченные буферы реле."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "b96e1c43799aaf311a3ee2cdcdfc4509a40c01ca",
+      "headline": {
+        "en": "Relay writes progress on the existing async writer",
+        "fr": "Les écritures du relais passent par le thread asynchrone existant",
+        "zh": "中继写入由现有异步写线程推进",
+        "ru": "Запись реле выполняет существующий асинхронный поток"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "SendPending and SendDrained drive relay-owned output and return flow credit when buffered bytes have drained.",
+        "fr": "SendPending et SendDrained gèrent les sorties du relais et rendent le crédit lorsque le tampon est vidé.",
+        "zh": "SendPending 和 SendDrained 处理由中继持有的输出，并在缓冲排空后归还传输额度。",
+        "ru": "SendPending и SendDrained управляют выводом реле и возвращают кредит после опустошения буфера."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "1ae3ccf5b0a31852bdec19e792125891ff883bc4",
+      "headline": {
+        "en": "Files ending in .ini keep their settings format",
+        "fr": "Les fichiers .ini conservent leur format de configuration",
+        "zh": "扩展名为 .ini 的配置文件保留其格式",
+        "ru": "Файлы .ini сохраняют формат настроек"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSynJsonFileSettings.LoadFromFile detects the .ini extension, remembers the section and enables fsoWriteIni.",
+        "fr": "TSynJsonFileSettings.LoadFromFile reconnaît l’extension .ini, mémorise la section et active fsoWriteIni.",
+        "zh": "TSynJsonFileSettings.LoadFromFile 识别 .ini 扩展名，记住段名并启用 fsoWriteIni。",
+        "ru": "TSynJsonFileSettings.LoadFromFile распознаёт расширение .ini, запоминает раздел и включает fsoWriteIni."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can round-trip simple INI settings without converting the file to JSON or discarding unrelated keys on the updated path.",
+        "fr": "Les services Delphi et FPC peuvent relire puis enregistrer un INI simple sans le convertir en JSON ni perdre les clés non concernées sur ce chemin.",
+        "zh": "Delphi 和 FPC 服务可在更新路径上读写简单 INI 文件，无需转为 JSON 或删除无关键。",
+        "ru": "Сервисы Delphi и FPC могут перечитывать и сохранять простые INI без превращения их в JSON или удаления посторонних ключей."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.fmt"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSynJsonFileSettings.LoadFromFile",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "fa7c7b55a94a062d0978f1a5685e774d914eaa2a",
+      "headline": {
+        "en": "Relay work resumes when a busy endpoint unlocks",
+        "fr": "Le relais reprend son travail au déverrouillage d’un socket occupé",
+        "zh": "繁忙端点解锁后恢复中继任务",
+        "ru": "Работа реле возобновляется при разблокировке сокета"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "TryLockRelayEndpoint records deferred relay work under the endpoint lock so UnlockRelay can reschedule it.",
+        "fr": "TryLockRelayEndpoint mémorise le travail différé pour que UnlockRelay le programme au déverrouillage.",
+        "zh": "TryLockRelayEndpoint 记录延迟的中继任务，供 UnlockRelay 解锁时重新调度。",
+        "ru": "TryLockRelayEndpoint запоминает отложенную работу, чтобы UnlockRelay снова поставил её в очередь."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "a185f1abc55d1ac345ff29998882b0200a5508e7",
+      "headline": {
+        "en": "Lazarus debugging avoids a SIGPIPE-sensitive test",
+        "fr": "Le débogage Lazarus évite un test sensible à SIGPIPE",
+        "zh": "Lazarus 调试时跳过对 SIGPIPE 敏感的测试",
+        "ru": "При отладке Lazarus пропускается чувствительный к SIGPIPE тест"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "SlowTests skips the affected case when an FPC POSIX debugger is detected.",
+        "fr": "SlowTests ignore le cas en question lorsqu’un débogueur FPC POSIX est détecté.",
+        "zh": "SlowTests 在检测到 FPC POSIX 调试器时跳过相关用例。",
+        "ru": "SlowTests пропускает этот сценарий при обнаружении отладчика FPC POSIX."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "5249b0d8a673376b1360a62a8d4932480a47f94e",
+      "headline": {
+        "en": "Async sockets can pause reads without unregistering",
+        "fr": "Les sockets asynchrones peuvent suspendre la lecture sans se désinscrire",
+        "zh": "异步套接字无需注销即可暂停读取",
+        "ru": "Асинхронный сокет может приостановить чтение без снятия регистрации"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "TPollAsyncSockets.SetReadInterest controls one-shot read interest; on IOCP a pause leaves the completed receive unposted.",
+        "fr": "TPollAsyncSockets.SetReadInterest pilote la lecture unique ; avec IOCP, la réception terminée n’est pas republiée pendant une pause.",
+        "zh": "TPollAsyncSockets.SetReadInterest 控制单次读兴趣；在 IOCP 中暂停时不会重新投递已完成的接收。",
+        "ru": "TPollAsyncSockets.SetReadInterest управляет разовым чтением; на IOCP при паузе завершённая операция не ставится повторно."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "bef0b8f2eba5323084639e975e7d1d258136e897",
+      "headline": {
+        "en": "Relay attachments retain endpoints through tracked handles",
+        "fr": "Le relais retrouve ses sockets via des identifiants suivis",
+        "zh": "中继通过受跟踪句柄查找已绑定端点",
+        "ru": "Реле находит привязанные сокеты по отслеживаемым дескрипторам"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "AttachRelay records tracked handles, and endpoint closure detaches its retained relay reference.",
+        "fr": "AttachRelay enregistre les identifiants suivis ; la fermeture d’un socket libère sa référence au relais.",
+        "zh": "AttachRelay 记录受跟踪句柄，端点关闭时释放其持有的中继引用。",
+        "ru": "AttachRelay сохраняет отслеживаемые дескрипторы; закрытие сокета освобождает его ссылку на реле."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "7466e6e529edbadcc0f5a98c620464918a1c7628",
+      "headline": {
+        "en": "POSIX shutdown tests force the queued-write path",
+        "fr": "Le test d’arrêt POSIX force l’écriture en file d’attente",
+        "zh": "POSIX 关闭测试强制走排队写入路径",
+        "ru": "Тест завершения на POSIX принудительно ставит запись в очередь"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoHttpAsyncShutdown bounds the receive window for the large-response case on POSIX.",
+        "fr": "DoHttpAsyncShutdown borne la fenêtre de réception du scénario de réponse volumineuse sur POSIX.",
+        "zh": "DoHttpAsyncShutdown 限制 POSIX 大响应测试的接收窗口。",
+        "ru": "DoHttpAsyncShutdown ограничивает окно приёма большого ответа на POSIX."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "7d9df473394077bbbb84fc5a62350507a36c69b3",
+      "headline": {
+        "en": "A relay slot can take bytes already read by a protocol",
+        "fr": "Un tampon de relais peut reprendre les octets déjà lus",
+        "zh": "中继槽可接收协议已读取的字节",
+        "ru": "Буфер реле принимает байты, уже прочитанные протоколом"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "TAsyncConnectionRelay.ReadBuffered copies only the prefix that fits the reserved slot and reports the number consumed.",
+        "fr": "TAsyncConnectionRelay.ReadBuffered ne copie que le préfixe qui tient dans le tampon réservé et indique le nombre d’octets consommés.",
+        "zh": "TAsyncConnectionRelay.ReadBuffered 仅复制能装入预留槽的前缀，并返回已消耗的字节数。",
+        "ru": "TAsyncConnectionRelay.ReadBuffered копирует только префикс, помещающийся в буфер, и возвращает число байтов."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "9d088478fd9702290f69d78cf374a304ce669b69",
+      "headline": {
+        "en": "HTTP clients can opt in to rejecting NULs in headers",
+        "fr": "Le client HTTP peut refuser les octets NUL dans les en-têtes",
+        "zh": "HTTP 客户端可选择拒绝带 NUL 的响应头",
+        "ru": "HTTP-клиент может отклонять заголовки с NUL"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "hcoHeadersSanitize makes the client parser reject response header lines containing an embedded NUL.",
+        "fr": "hcoHeadersSanitize fait rejeter par le client les lignes d’en-tête de réponse contenant un NUL.",
+        "zh": "hcoHeadersSanitize 使客户端解析器拒绝包含内嵌 NUL 的响应头行。",
+        "ru": "hcoHeadersSanitize заставляет клиент отклонять строки заголовков ответа со встроенным NUL."
+      },
+      "impact": {
+        "en": "Applies to Delphi or FPC services making outbound requests with THttpClientSocket; it does not change the server-side request handler.",
+        "fr": "Concerne les requêtes sortantes de THttpClientSocket sous Delphi ou FPC, sans modifier le traitement des requêtes côté serveur.",
+        "zh": "影响通过 THttpClientSocket 发出请求的 Delphi 或 FPC 服务，不改变服务端请求处理器。",
+        "ru": "Затрагивает исходящие запросы THttpClientSocket на Delphi или FPC, а не серверный обработчик."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client",
+        "mormot.net.http"
+      ],
+      "api_changes": [
+        {
+          "symbol": "hcoHeadersSanitize",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "287158df7192bd9a44d13344d6703a1341b3600f",
+      "headline": {
+        "en": "HTTP clients can retain all parsed response headers",
+        "fr": "Le client HTTP peut conserver tous les en-têtes de réponse analysés",
+        "zh": "HTTP 客户端可保留所有已解析响应头",
+        "ru": "HTTP-клиент может сохранить все разобранные заголовки ответа"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "hcoHeadersUnfiltered forwards the parser option that keeps parsed headers in Http.Headers.",
+        "fr": "hcoHeadersUnfiltered transmet l’option qui conserve les en-têtes analysés dans Http.Headers.",
+        "zh": "hcoHeadersUnfiltered 向解析器传递相应选项，将已解析头保留在 Http.Headers。",
+        "ru": "hcoHeadersUnfiltered передаёт опцию разбора, сохраняющую заголовки в Http.Headers."
+      },
+      "impact": {
+        "en": "Applies to Delphi or FPC services making outbound requests with THttpClientSocket; it does not change the server-side request handler.",
+        "fr": "Concerne les requêtes sortantes de THttpClientSocket sous Delphi ou FPC, sans modifier le traitement des requêtes côté serveur.",
+        "zh": "影响通过 THttpClientSocket 发出请求的 Delphi 或 FPC 服务，不改变服务端请求处理器。",
+        "ru": "Затрагивает исходящие запросы THttpClientSocket на Delphi или FPC, а не серверный обработчик."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client"
+      ],
+      "api_changes": [
+        {
+          "symbol": "hcoHeadersUnfiltered",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "e0e6fbef07c09a92c765d49b69b2e9f074a02059",
+      "headline": {
+        "en": "Relay slots drive nonblocking socket I/O directly",
+        "fr": "Les tampons du relais pilotent les E/S non bloquantes",
+        "zh": "中继槽直接驱动非阻塞套接字 I/O",
+        "ru": "Буферы реле выполняют неблокирующий ввод-вывод"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "ReadSocket and WriteSocket use a directional slot for one operation, forwarding EOF with ShutdownSend after pending bytes drain.",
+        "fr": "ReadSocket et WriteSocket font une opération par tampon directionnel et transmettent la fin via ShutdownSend après vidage.",
+        "zh": "ReadSocket 和 WriteSocket 每次用一个方向槽执行一次操作，待字节排空后用 ShutdownSend 转发 EOF。",
+        "ru": "ReadSocket и WriteSocket делают одну операцию через буфер направления и передают EOF через ShutdownSend после отправки остатка."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "71a138d84ef0d9ae4b500f13247b8944bd9dcf76",
+      "headline": {
+        "en": "Relay owners wake the reader on queued interest changes",
+        "fr": "Le relais réveille le lecteur lors d’un changement d’intérêt",
+        "zh": "读兴趣变更入队后可唤醒中继读线程",
+        "ru": "Реле будит читателя при изменении интереса к чтению"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "TPollAsyncSockets.Create enables the TPollReadSockets wake channel only when paoRelayWork is present.",
+        "fr": "TPollAsyncSockets.Create active le canal de réveil de TPollReadSockets uniquement avec paoRelayWork.",
+        "zh": "TPollAsyncSockets.Create 仅在设置 paoRelayWork 时启用 TPollReadSockets 唤醒通道。",
+        "ru": "TPollAsyncSockets.Create включает канал пробуждения TPollReadSockets только с paoRelayWork."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "014a1968e433917fee0852ef428a985866083d78",
+      "headline": {
+        "en": "401 and 407 can be returned without authentication retry",
+        "fr": "Le client peut remonter un 401 ou 407 sans nouvelle tentative d’authentification",
+        "zh": "客户端可直接返回 401 或 407 而不重试认证",
+        "ru": "Клиент может вернуть 401 или 407 без повтора аутентификации"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "hcoNoAuthRetry suppresses server and proxy challenge callbacks without disabling preconfigured preemptive Basic or Bearer credentials.",
+        "fr": "hcoNoAuthRetry désactive les rappels de défi du serveur et du proxy sans bloquer les identifiants Basic ou Bearer préconfigurés.",
+        "zh": "hcoNoAuthRetry 禁止服务器或代理质询回调，但仍允许预先配置的主动 Basic 或 Bearer 凭据。",
+        "ru": "hcoNoAuthRetry отключает callbacks на запросы сервера или прокси, не убирая заранее заданные Basic или Bearer данные."
+      },
+      "impact": {
+        "en": "Applies to Delphi or FPC services making outbound requests with THttpClientSocket; it does not change the server-side request handler.",
+        "fr": "Concerne les requêtes sortantes de THttpClientSocket sous Delphi ou FPC, sans modifier le traitement des requêtes côté serveur.",
+        "zh": "影响通过 THttpClientSocket 发出请求的 Delphi 或 FPC 服务，不改变服务端请求处理器。",
+        "ru": "Затрагивает исходящие запросы THttpClientSocket на Delphi или FPC, а не серверный обработчик."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client"
+      ],
+      "api_changes": [
+        {
+          "symbol": "hcoNoAuthRetry",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "1bcae8206b5f644a8061534f9aef2812e5430093",
+      "headline": {
+        "en": "OpenSSL TLS contexts can select key-exchange groups",
+        "fr": "Les contextes TLS OpenSSL peuvent choisir leurs groupes d’échange",
+        "zh": "OpenSSL TLS 上下文可指定密钥交换组",
+        "ru": "Контекст TLS OpenSSL позволяет выбрать группы обмена ключами"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TNetTlsContext.Groups sets the ordered OpenSSL group list; OpenSSL 3.0+ can append the negotiated group to cipher diagnostics.",
+        "fr": "TNetTlsContext.Groups fixe la liste ordonnée de groupes OpenSSL ; à partir d’OpenSSL 3.0 le groupe négocié peut apparaître dans le diagnostic.",
+        "zh": "TNetTlsContext.Groups 设置 OpenSSL 组的顺序；OpenSSL 3.0 起可在密码套件诊断中附加协商组。",
+        "ru": "TNetTlsContext.Groups задаёт порядок групп OpenSSL; начиная с OpenSSL 3.0 согласованная группа может добавляться в диагностику шифра."
+      },
+      "impact": {
+        "en": "Delphi and FPC OpenSSL deployments can configure TLS group preference; SChannel does not use Groups. Consumers parsing CipherName should allow the new suffix.",
+        "fr": "Les déploiements Delphi et FPC sur OpenSSL peuvent ordonner les groupes TLS ; SChannel ignore Groups. Prévoir le nouveau suffixe si CipherName est analysé.",
+        "zh": "Delphi/FPC 的 OpenSSL 部署可配置 TLS 组偏好；SChannel 不使用 Groups。解析 CipherName 的程序需允许新增后缀。",
+        "ru": "Установки Delphi и FPC с OpenSSL могут настроить предпочтения TLS; SChannel не использует Groups. При разборе CipherName допустите новый суффикс."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TNetTlsContext.Groups",
+          "change": "added"
+        },
+        {
+          "symbol": "TNetTlsContext.CipherName",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "INetTls.GetCipherName",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "SSL_CTX_set1_groups_list",
+          "change": "added"
+        },
+        {
+          "symbol": "SSL_get_negotiated_group",
+          "change": "added"
+        },
+        {
+          "symbol": "SSL_group_to_name",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "37b4552b96212faeb60ad42e5a2611b37ab38a0b",
+      "headline": {
+        "en": "HTTP uploads can wait for 100 Continue before sending the body",
+        "fr": "Un envoi HTTP peut attendre 100 Continue avant d’envoyer le corps",
+        "zh": "HTTP 上传可等待 100 Continue 再发送请求体",
+        "ru": "HTTP-загрузка может дождаться 100 Continue перед отправкой тела"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "hcoExpect100Continue supports streams and in-memory bodies; ExpectContinueTimeoutMS defaults to 1000 ms, capped by a positive ReceiveTimeout.",
+        "fr": "hcoExpect100Continue gère les flux et les corps en mémoire ; ExpectContinueTimeoutMS vaut 1000 ms par défaut, borné par un ReceiveTimeout positif.",
+        "zh": "hcoExpect100Continue 支持流与内存请求体；ExpectContinueTimeoutMS 默认 1000 毫秒，受正值 ReceiveTimeout 限制。",
+        "ru": "hcoExpect100Continue работает с потоком и буфером; ExpectContinueTimeoutMS по умолчанию 1000 мс, не больше положительного ReceiveTimeout."
+      },
+      "impact": {
+        "en": "Delphi/FPC clients using the option can defer sending uploads while waiting for an interim reply; a 417 is returned rather than automatically replayed.",
+        "fr": "Les clients Delphi/FPC peuvent différer l’envoi en attendant une réponse intermédiaire ; un 417 est remonté sans réémission automatique.",
+        "zh": "启用该选项的 Delphi/FPC 客户端可推迟上传等待临时响应；收到 417 时返回该状态而非自动重放。",
+        "ru": "Клиент Delphi/FPC может отложить отправку до промежуточного ответа; 417 возвращается без автоматического повтора."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client"
+      ],
+      "api_changes": [
+        {
+          "symbol": "hcoExpect100Continue",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpClientSocket.ExpectContinueTimeoutMS",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpRequestExtendedOptions.ExpectContinueTimeoutMS",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "16ca160233f7e5f041ea68f081f6315752f2b60b",
+      "headline": {
+        "en": "The HTTP client closes incomplete exchanges and checks method names exactly",
+        "fr": "Le client HTTP ferme les échanges incomplets et vérifie les noms de méthodes",
+        "zh": "HTTP 客户端关闭未完成的交换并精确检查方法名",
+        "ru": "HTTP-клиент закрывает незавершённый обмен и точно проверяет методы"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "RequestInternal updates response handling and closes failed retry exchanges; IsIdempotent checks the full HTTP method, not just its prefix.",
+        "fr": "RequestInternal corrige le traitement des réponses et ferme l’échange si la relance échoue ; IsIdempotent vérifie le nom entier de la méthode.",
+        "zh": "RequestInternal 修正响应处理并关闭重试失败的交换；IsIdempotent 检查完整 HTTP 方法，而不是前缀。",
+        "ru": "RequestInternal меняет обработку ответов и закрывает обмен при неудачном повторе; IsIdempotent проверяет метод целиком."
+      },
+      "impact": {
+        "en": "Applies to Delphi or FPC services making outbound requests with THttpClientSocket; it does not change the server-side request handler.",
+        "fr": "Concerne les requêtes sortantes de THttpClientSocket sous Delphi ou FPC, sans modifier le traitement des requêtes côté serveur.",
+        "zh": "影响通过 THttpClientSocket 发出请求的 Delphi 或 FPC 服务，不改变服务端请求处理器。",
+        "ru": "Затрагивает исходящие запросы THttpClientSocket на Delphi или FPC, а не серверный обработчик."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client",
+        "mormot.net.http"
+      ],
+      "api_changes": [
+        {
+          "symbol": "IsIdempotent",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "dab7f1d8a74c90598e1782d5ec020146d401f377",
+      "headline": {
+        "en": "Relay dispatch yields after 32 queue entries",
+        "fr": "Le relais rend la main après 32 éléments en file",
+        "zh": "中继每处理 32 个队列项便让出调度",
+        "ru": "Реле уступает управление после 32 элементов очереди"
+      },
+      "category": "performance",
+      "severity": "low",
+      "what_changed": {
+        "en": "ProcessRelayWork limits a normal pass to 32 entries and signals remaining work so the writer can service socket events.",
+        "fr": "ProcessRelayWork borne une passe normale à 32 éléments et signale le reste pour rendre la main aux événements socket.",
+        "zh": "ProcessRelayWork 将常规一轮限制为 32 个队列项，并通知剩余任务，让写线程处理套接字事件。",
+        "ru": "ProcessRelayWork ограничивает проход 32 элементами и сигнализирует об остатке, чтобы поток обработал события сокетов."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "88ad8c7342deb0df2450c27553b7aec3f1211322",
+      "headline": {
+        "en": "HTTP callers can control automatic transport retries",
+        "fr": "L’appelant HTTP peut contrôler les nouvelles tentatives de transport",
+        "zh": "HTTP 调用方可控制自动传输重试",
+        "ru": "HTTP-клиент позволяет управлять автоматическими повторами транспорта"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "RequestOptions adds controls for all retries, retries after possible transmission, and post-send retries of non-idempotent methods; the empty set keeps legacy behavior.",
+        "fr": "RequestOptions permet de limiter tous les rejouements, ceux après transmission possible ou ceux des méthodes non idempotentes après envoi ; l’ensemble vide garde le comportement historique.",
+        "zh": "RequestOptions 可限制全部传输重试、可能已发送后的重试，或非幂等方法发送后的重试；空集合保留原行为。",
+        "ru": "RequestOptions ограничивает все повторы, повторы после возможной отправки или повторы неидемпотентных методов после отправки; пустой набор сохраняет прежнее поведение."
+      },
+      "impact": {
+        "en": "Delphi/FPC clients that opt in can avoid replaying a potentially delivered write after a transport error. Authentication and redirects are separate.",
+        "fr": "Les clients Delphi/FPC peuvent éviter de rejouer une écriture peut-être déjà reçue après une erreur de transport. L’authentification et les redirections restent distinctes.",
+        "zh": "Delphi/FPC 客户端可选择在传输失败后不重放可能已送达的写操作；认证与重定向另作处理。",
+        "ru": "Клиенты Delphi/FPC могут запретить повтор записи, которая могла дойти до сервера. Аутентификация и перенаправления обрабатываются отдельно."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.base",
+        "mormot.net.client",
+        "mormot.net.http"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpClientOption",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpClientOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpClientSocket.RequestOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "IsIdempotent",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "886a8a0257ed74d79e1d2725b2308772a086a561",
+      "headline": {
+        "en": "Poll backends can pause and rearm existing read subscriptions",
+        "fr": "Les moteurs de scrutation peuvent suspendre puis réarmer une lecture",
+        "zh": "轮询后端可暂停并重新激活已有读取订阅",
+        "ru": "Механизмы опроса могут приостановить и снова включить чтение"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TPollSocketsSubscribeMode adds psmReadPause; epoll, POSIX poll and Windows select handle it without closing the socket.",
+        "fr": "TPollSocketsSubscribeMode ajoute psmReadPause ; epoll, poll POSIX et select Windows le traitent sans fermer le socket.",
+        "zh": "TPollSocketsSubscribeMode 新增 psmReadPause；epoll、POSIX poll 和 Windows select 无需关闭套接字即可处理。",
+        "ru": "TPollSocketsSubscribeMode добавляет psmReadPause; epoll, POSIX poll и Windows select поддерживают режим без закрытия сокета."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.sock",
+        "mormot.net.sock.posix",
+        "mormot.net.sock.windows"
+      ]
+    },
+    {
+      "sha": "c9404384a531c93adc4a29c05fb6ce58c88aea4e",
+      "headline": {
+        "en": "A nonpositive UTF-16 limit clears nonempty text",
+        "fr": "Une limite UTF-16 non positive vide un texte non vide",
+        "zh": "非正的 UTF-16 上限会清空非空文本",
+        "ru": "Неположительный лимит UTF-16 очищает непустой текст"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "Utf8TruncateToUnicodeLength clears a nonempty string and reports truncation for a limit of zero or less; empty input remains unchanged.",
+        "fr": "Utf8TruncateToUnicodeLength vide une chaîne non vide et signale la troncature pour une limite nulle ou négative ; une entrée vide reste intacte.",
+        "zh": "Utf8TruncateToUnicodeLength 在上限为零或负时清空非空文本并报告截断；空输入不变。",
+        "ru": "Utf8TruncateToUnicodeLength очищает непустую строку и сообщает об усечении при нулевом или отрицательном лимите; пустой ввод не меняется."
+      },
+      "impact": {
+        "en": "Delphi and FPC services may observe corrected output when truncating Unicode text or decoding malformed JSON strings on the path described above.",
+        "fr": "Les services Delphi et FPC peuvent observer un résultat corrigé lors de la troncature Unicode ou du décodage de chaînes JSON mal formées selon le cas décrit.",
+        "zh": "Delphi 和 FPC 服务在相关路径上截断 Unicode 文本或解析格式错误的 JSON 字符串时会得到修正的结果。",
+        "ru": "Сервисы Delphi и FPC получают исправленный результат при усечении Unicode или разборе некорректных строк JSON в описанном сценарии."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.unicode"
+      ],
+      "api_changes": [
+        {
+          "symbol": "Utf8TruncateToUnicodeLength",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "07a1e73f064c6253eb58cf8af4d04829182981a0",
+      "headline": {
+        "en": "An exact UTF-16 fit is no longer reported as truncation",
+        "fr": "Un texte qui atteint exactement la limite UTF-16 n’est plus signalé comme tronqué",
+        "zh": "恰好达到 UTF-16 上限不再报告截断",
+        "ru": "Точное совпадение с лимитом UTF-16 больше не считается усечением"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "Utf8TruncateToUnicodeLength compares the resulting byte position to the original length before reporting that it cut the string.",
+        "fr": "Utf8TruncateToUnicodeLength compare la position en octets à la longueur d’origine avant de signaler la troncature.",
+        "zh": "Utf8TruncateToUnicodeLength 比较当前字节位置与原长度，再决定是否报告截断。",
+        "ru": "Utf8TruncateToUnicodeLength сверяет позицию в байтах с исходной длиной, прежде чем сообщить об усечении."
+      },
+      "impact": {
+        "en": "Delphi and FPC services may observe corrected output when truncating Unicode text or decoding malformed JSON strings on the path described above.",
+        "fr": "Les services Delphi et FPC peuvent observer un résultat corrigé lors de la troncature Unicode ou du décodage de chaînes JSON mal formées selon le cas décrit.",
+        "zh": "Delphi 和 FPC 服务在相关路径上截断 Unicode 文本或解析格式错误的 JSON 字符串时会得到修正的结果。",
+        "ru": "Сервисы Delphi и FPC получают исправленный результат при усечении Unicode или разборе некорректных строк JSON в описанном сценарии."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.unicode"
+      ],
+      "api_changes": [
+        {
+          "symbol": "Utf8TruncateToUnicodeLength",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "ff312ee188c99848a852aff9829338e95678bbc0",
+      "headline": {
+        "en": "JSON preserves text following an unpaired surrogate",
+        "fr": "Le JSON conserve le texte après un substitut sans paire",
+        "zh": "JSON 保留未配对代理项之后的文本",
+        "ru": "JSON сохраняет текст после непарного суррогата"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TGetJsonField.GetJsonField emits a replacement question mark for an unpaired UTF-16 surrogate without consuming the following character.",
+        "fr": "TGetJsonField.GetJsonField remplace le substitut UTF-16 isolé par un point d’interrogation sans consommer le caractère suivant.",
+        "zh": "TGetJsonField.GetJsonField 用问号替换未配对的 UTF-16 代理项，不吞掉后续字符。",
+        "ru": "TGetJsonField.GetJsonField заменяет непарный UTF-16 суррогат знаком вопроса, не поглощая следующий символ."
+      },
+      "impact": {
+        "en": "Delphi and FPC services may observe corrected output when truncating Unicode text or decoding malformed JSON strings on the path described above.",
+        "fr": "Les services Delphi et FPC peuvent observer un résultat corrigé lors de la troncature Unicode ou du décodage de chaînes JSON mal formées selon le cas décrit.",
+        "zh": "Delphi 和 FPC 服务在相关路径上截断 Unicode 文本或解析格式错误的 JSON 字符串时会得到修正的结果。",
+        "ru": "Сервисы Delphi и FPC получают исправленный результат при усечении Unicode или разборе некорректных строк JSON в описанном сценарии."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.json"
+      ]
+    },
+    {
+      "sha": "29541c4d2d0066b29883cc67bb3b54b4ce72058c",
+      "headline": {
+        "en": "Integer conversion tests cover signs and spacing",
+        "fr": "Les tests de conversion couvrent les signes et les espaces",
+        "zh": "整数转换测试覆盖符号与空格",
+        "ru": "Тесты целых чисел проверяют знаки и пробелы"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "NumericalConversionsSlow adds signed and spaced input cases for the integer conversion helpers.",
+        "fr": "NumericalConversionsSlow ajoute des entrées signées et espacées pour les fonctions de conversion entière.",
+        "zh": "NumericalConversionsSlow 为整数转换函数添加带符号与空格的输入用例。",
+        "ru": "NumericalConversionsSlow добавляет ввод со знаками и пробелами для функций преобразования."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "331697b69220ad5dbe8fea0624ed3127fe1ab61a",
+      "headline": {
+        "en": "JWT time claims retain support for fractional seconds",
+        "fr": "Les dates JWT restent compatibles avec les secondes fractionnaires",
+        "zh": "JWT 时间声明继续支持小数秒",
+        "ru": "Временные поля JWT сохраняют поддержку дробных секунд"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TJwtAbstract.CheckAgainstActualTimestamp explicitly uses tolerant ToCardinal for exp, nbf and iat, preserving acceptance of fractional NumericDate values.",
+        "fr": "TJwtAbstract.CheckAgainstActualTimestamp utilise explicitement ToCardinal en mode tolérant pour exp, nbf et iat afin d’accepter les NumericDate fractionnaires.",
+        "zh": "TJwtAbstract.CheckAgainstActualTimestamp 对 exp、nbf 和 iat 显式使用宽容的 ToCardinal，继续接受小数 NumericDate。",
+        "ru": "TJwtAbstract.CheckAgainstActualTimestamp включает толерантный режим ToCardinal для exp, nbf и iat, сохраняя приём дробных NumericDate."
+      },
+      "impact": {
+        "en": "Delphi and FPC JWT validators retain support for fractional date claims despite stricter default numeric parsing elsewhere.",
+        "fr": "Les validateurs JWT Delphi et FPC continuent d’accepter les dates fractionnaires malgré un parsing numérique plus strict ailleurs.",
+        "zh": "尽管其他位置默认采用更严格的数字解析，Delphi 和 FPC 的 JWT 验证器仍接受小数时间。",
+        "ru": "Валидаторы JWT на Delphi и FPC по-прежнему принимают дробные даты, несмотря на более строгий разбор чисел в других местах."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.jwt"
+      ]
+    },
+    {
+      "sha": "f0c1c7e8cf1d85829587046cfe39f167a9f47ef9",
+      "headline": {
+        "en": "Integer conversion rejects trailing non-digits by default",
+        "fr": "La conversion entière refuse par défaut les caractères après les chiffres",
+        "zh": "整数转换默认拒绝数字后的其他字符",
+        "ru": "Преобразование целых по умолчанию отклоняет хвост после цифр"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "ToInteger and ToCardinal gain a tolerant parameter defaulting to false and check 32-bit bounds while parsing.",
+        "fr": "ToInteger et ToCardinal ajoutent un paramètre tolerant, désactivé par défaut, et vérifient les bornes 32 bits au parsing.",
+        "zh": "ToInteger 和 ToCardinal 新增默认为 false 的 tolerant 参数，并在解析中检查 32 位范围。",
+        "ru": "ToInteger и ToCardinal получают параметр tolerant со значением false по умолчанию и проверяют 32-битные границы при разборе."
+      },
+      "impact": {
+        "en": "Delphi and FPC code relying on numeric-prefix parsing must use tolerant mode explicitly where intended; check callbacks that use the old function signatures.",
+        "fr": "Le code Delphi et FPC qui accepte des préfixes numériques doit choisir explicitement le mode tolérant ; vérifier les rappels liés aux anciennes signatures.",
+        "zh": "依赖数字前缀解析的 Delphi 或 FPC 代码应在确有需要时显式启用宽容模式，并检查依赖旧签名的回调。",
+        "ru": "Коду Delphi и FPC, полагающемуся на числовой префикс, нужен явный толерантный режим; проверьте callbacks со старыми сигнатурами."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.base"
+      ],
+      "api_changes": [
+        {
+          "symbol": "ToInteger",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "ToCardinal",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "f6bf7c729de9fdf1ad6cb0fdaca77248ee428dfe",
+      "headline": {
+        "en": "64-bit integer conversions check before narrowing",
+        "fr": "Les conversions entières 64 bits contrôlent les bornes avant réduction",
+        "zh": "64 位整数转换在缩窄前检查范围",
+        "ru": "На 64-битных целях преобразование проверяет диапазон до сужения"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "ToInteger and ToCardinal check native-width values against the target integer and cardinal ranges before accepting them on CPU64.",
+        "fr": "ToInteger et ToCardinal vérifient les valeurs natives par rapport aux bornes integer et cardinal avant de les accepter sur CPU64.",
+        "zh": "ToInteger 和 ToCardinal 在 CPU64 上按目标 integer 与 cardinal 的范围检查原生宽度值。",
+        "ru": "ToInteger и ToCardinal на CPU64 сверяют значения машинной разрядности с диапазонами integer и cardinal."
+      },
+      "impact": {
+        "en": "Delphi/FPC callers of the numeric helpers on 64-bit targets no longer get false successes for native-width values outside the 32-bit result range on this path.",
+        "fr": "Sous Delphi/FPC 64 bits, les fonctions numériques ne signalent plus à tort un succès pour les valeurs hors de la plage de résultat 32 bits sur ce chemin.",
+        "zh": "在 Delphi/FPC 64 位路径上，超出 32 位结果范围的原生数值不再被错误地报告为转换成功。",
+        "ru": "На 64-битных Delphi/FPC этот путь больше не принимает значения машинной разрядности за пределами 32-битного результата."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.base"
+      ]
+    },
+    {
+      "sha": "77fb3104e8ea155afcdf5bb19b253b31b5ba92ff",
+      "headline": {
+        "en": "Relay lifetime uses an explicit reference counter",
+        "fr": "Le relais gère sa durée de vie avec un compteur explicite",
+        "zh": "中继生命周期使用显式引用计数",
+        "ru": "Время жизни реле отслеживает явный счётчик ссылок"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "TAsyncConnectionRelay replaces TInterfacedObject inheritance with atomic reference ownership for the creator, queue and endpoints.",
+        "fr": "TAsyncConnectionRelay remplace l’héritage TInterfacedObject par un compteur atomique pour le créateur, la file et les sockets.",
+        "zh": "TAsyncConnectionRelay 改用原子引用计数跟踪创建者、队列及端点，不再继承 TInterfacedObject。",
+        "ru": "TAsyncConnectionRelay вместо наследования TInterfacedObject использует атомарный счётчик создателя, очереди и сокетов."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.net.async"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TAsyncConnectionRelay",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "bed526282e9afb509edb5e7bc25d623cbf14be02",
+      "headline": {
+        "en": "POSIX handle checks now have a regression test",
+        "fr": "Les handles POSIX ont un test de régression",
+        "zh": "POSIX 句柄检查获得回归测试",
+        "ru": "Для дескрипторов POSIX добавлена регрессионная проверка"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "TTestCoreBase.Debugging checks ValidHandle with valid and invalid POSIX handle values.",
+        "fr": "TTestCoreBase.Debugging vérifie ValidHandle avec des descripteurs POSIX valides et invalides.",
+        "zh": "TTestCoreBase.Debugging 使用有效与无效的 POSIX 句柄检查 ValidHandle。",
+        "ru": "TTestCoreBase.Debugging проверяет ValidHandle на допустимых и недопустимых дескрипторах POSIX."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "85a4f28e8a5d730aa5c8136fa7905c96f6b02f18",
+      "headline": {
+        "en": "Async servers get an optional relay work queue",
+        "fr": "Les serveurs asynchrones gagnent une file de relais optionnelle",
+        "zh": "异步服务器新增可选中继工作队列",
+        "ru": "Асинхронные серверы получили необязательную очередь реле"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "hsoRelayWork enables queued relay actions on THttpAsyncServer; TPollSockets adds a wake path to interrupt an owning poll without a socket result.",
+        "fr": "hsoRelayWork active la file de relais dans THttpAsyncServer ; TPollSockets peut interrompre l’attente sans produire d’événement socket.",
+        "zh": "hsoRelayWork 为 THttpAsyncServer 启用中继队列；TPollSockets 新增唤醒路径，可中断等待而不产生套接字结果。",
+        "ru": "hsoRelayWork включает очередь реле в THttpAsyncServer; TPollSockets может прервать ожидание без события сокета."
+      },
+      "impact": {
+        "en": "Relevant to Delphi and FPC backends using the opt-in plain TCP relay; it does not turn regular asynchronous HTTP connections into relays.",
+        "fr": "Concerne les backends Delphi et FPC qui activent le relais TCP en clair ; les connexions HTTP asynchrones ordinaires ne deviennent pas des relais.",
+        "zh": "仅涉及启用纯 TCP 中继的 Delphi 和 FPC 后端；常规异步 HTTP 连接不会变成中继。",
+        "ru": "Относится к системам Delphi и FPC с включённым реле обычного TCP; обычные асинхронные HTTP-соединения не становятся реле."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.server",
+        "mormot.net.sock",
+        "mormot.net.sock.posix",
+        "mormot.net.sock.windows"
+      ],
+      "api_changes": [
+        {
+          "symbol": "hsoRelayWork",
+          "change": "added"
+        },
+        {
+          "symbol": "TPollSockets.Create",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "TPollSockets.WakeUp",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "a80db5fe73f59750a73f00f933ed2a9964cac979",
+      "headline": {
+        "en": "DHCP initializes ranges before registering configured reservations",
+        "fr": "DHCP initialise les plages avant les réservations configurées",
+        "zh": "DHCP 先初始化范围再注册配置中的预留",
+        "ru": "DHCP готовит диапазоны до регистрации настроенных резервов"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDhcpPool.PrepareRange initializes address bounds before TDhcpPoolSettings.Static entries are registered.",
+        "fr": "TDhcpPool.PrepareRange initialise les bornes avant l’enregistrement des entrées TDhcpPoolSettings.Static.",
+        "zh": "TDhcpPool.PrepareRange 在注册 TDhcpPoolSettings.Static 条目之前初始化地址边界。",
+        "ru": "TDhcpPool.PrepareRange устанавливает границы адресов до регистрации записей TDhcpPoolSettings.Static."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "1b764957beb160cbb825491cf950187360c72ec9",
+      "headline": {
+        "en": "DHCP setup avoids reacquiring its write lock while loading leases",
+        "fr": "La configuration DHCP évite de reprendre son verrou durant le chargement",
+        "zh": "DHCP 设置加载租约时避免重复获取写锁",
+        "ru": "Настройка DHCP избегает повторного захвата блокировки при загрузке аренд"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "TDhcpProcess.Setup captures FileName under the scope lock and calls SetFileName after releasing that lock at this revision.",
+        "fr": "Dans cette révision, TDhcpProcess.Setup retient FileName sous verrou et appelle SetFileName après l’avoir relâché.",
+        "zh": "在此修订中，TDhcpProcess.Setup 在作用域锁内记住 FileName，释放锁后再调用 SetFileName。",
+        "ru": "В этой ревизии TDhcpProcess.Setup запоминает FileName под блокировкой и вызывает SetFileName после её снятия."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "d7d1a7eef38b4fafa259262e64de5e636d1c77c0",
+      "headline": {
+        "en": "Removing one static DHCP MAC keeps neighboring reservations",
+        "fr": "Supprimer un MAC statique DHCP préserve les réservations voisines",
+        "zh": "删除一项 DHCP 静态 MAC 时保留相邻预留",
+        "ru": "Удаление статического MAC DHCP сохраняет соседние резервы"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDhcpPool.RemoveStatic deletes the selected record with the correct TDhcpLease element size when compacting StaticMac.",
+        "fr": "TDhcpPool.RemoveStatic compacte StaticMac en supprimant l’enregistrement choisi avec la taille de TDhcpLease.",
+        "zh": "TDhcpPool.RemoveStatic 压缩 StaticMac 时按正确的 TDhcpLease 元素大小删除记录。",
+        "ru": "TDhcpPool.RemoveStatic уплотняет StaticMac, удаляя запись с правильным размером элемента TDhcpLease."
+      },
+      "impact": {
+        "en": "Delphi and FPC DHCP services using TDhcpProcess should verify address allocation, reservation ownership or lease persistence on the affected path.",
+        "fr": "Les services DHCP Delphi et FPC utilisant TDhcpProcess doivent vérifier l’attribution d’adresses, les réservations ou la persistance selon le chemin concerné.",
+        "zh": "使用 TDhcpProcess 的 Delphi 或 FPC DHCP 服务应验证相关路径的地址分配、预留归属或租约持久化。",
+        "ru": "Сервисам DHCP на Delphi и FPC с TDhcpProcess стоит проверить затронутую выдачу адресов, резервы или сохранение аренды."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "517ab7b979656e6aad66e09b75583595e63142b7",
+      "headline": {
+        "en": "Static content gets specific MIME types for fonts and manifests",
+        "fr": "Les polices et manifestes reçoivent des types MIME dédiés",
+        "zh": "静态字体和清单获得专用 MIME 类型",
+        "ru": "Шрифты и манифесты получают точные типы MIME"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.core.buffers extends its MIME table for WOFF2, TTF, OTF, Web App Manifest and JPEG XL, with AVIF extension coverage.",
+        "fr": "mormot.core.buffers étend sa table MIME à WOFF2, TTF, OTF, Web App Manifest et JPEG XL, avec couverture de l’extension AVIF.",
+        "zh": "mormot.core.buffers 扩充 MIME 表以支持 WOFF2、TTF、OTF、Web App Manifest 和 JPEG XL，并覆盖 AVIF 扩展名。",
+        "ru": "mormot.core.buffers расширяет таблицу MIME для WOFF2, TTF, OTF, Web App Manifest и JPEG XL и покрывает расширение AVIF."
+      },
+      "impact": {
+        "en": "Delphi and FPC file servers using the framework’s MIME lookup can return more specific Content-Type headers for those extensions.",
+        "fr": "Les serveurs de fichiers Delphi et FPC utilisant la détection MIME du framework peuvent renvoyer un Content-Type plus précis pour ces extensions.",
+        "zh": "使用框架 MIME 查询的 Delphi/FPC 文件服务可为这些扩展名返回更明确的 Content-Type。",
+        "ru": "Файловые серверы Delphi и FPC с таблицей MIME фреймворка могут вернуть более точный Content-Type для этих расширений."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.buffers"
+      ]
+    },
+    {
+      "sha": "c6be452dddb2aa2c68a006e358b231b04c035b84",
+      "headline": {
+        "en": "File cache validation gives ETags priority over dates",
+        "fr": "La validation du cache de fichiers privilégie les ETags",
+        "zh": "文件缓存验证优先使用 ETag 而非日期",
+        "ru": "Проверка кэша файлов отдаёт приоритет ETag"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "FileHttp304NotModified and THttpServerRequestAbstract.SetOutFile consult If-Modified-Since only when If-None-Match is absent.",
+        "fr": "FileHttp304NotModified et THttpServerRequestAbstract.SetOutFile ne consultent If-Modified-Since qu’en l’absence de If-None-Match.",
+        "zh": "FileHttp304NotModified 和 THttpServerRequestAbstract.SetOutFile 只在没有 If-None-Match 时检查 If-Modified-Since。",
+        "ru": "FileHttp304NotModified и THttpServerRequestAbstract.SetOutFile учитывают If-Modified-Since только при отсутствии If-None-Match."
+      },
+      "impact": {
+        "en": "Delphi and FPC file endpoints no longer return 304 based only on the date when a supplied ETag does not match.",
+        "fr": "Les routes de fichiers Delphi et FPC ne renvoient plus 304 sur la seule date lorsqu’un ETag fourni ne correspond pas.",
+        "zh": "给出的 ETag 不匹配时，Delphi/FPC 文件端点不再仅凭日期返回 304。",
+        "ru": "Файловые маршруты Delphi и FPC больше не возвращают 304 только по дате, если переданный ETag не совпал."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.datetime",
+        "mormot.net.http"
+      ],
+      "api_changes": [
+        {
+          "symbol": "FileHttp304NotModified",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "THttpServerRequestAbstract.SetOutFile",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "bc1af95cd0d0a40cbe310e34474a9133bd211d6a",
+      "headline": {
+        "en": "The Android test app runs the suite once per process",
+        "fr": "L’application de test Android lance la suite une fois par processus",
+        "zh": "Android 测试应用每个进程只运行一次套件",
+        "ru": "Тестовое приложение Android запускает набор один раз на процесс"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "The Android FMX runner and README now describe a fresh process for each test run.",
+        "fr": "Le lanceur FMX Android et son README prévoient un nouveau processus pour chaque test complet.",
+        "zh": "Android FMX 运行器与 README 明确每轮测试使用新进程。",
+        "ru": "Средство запуска Android FMX и README предусматривают новый процесс для каждого прогона."
+      },
+      "impact": {
+        "en": "No application-code change for Delphi or FPC; this is test, comment or diagnostic maintenance.",
+        "fr": "Pas de changement du code applicatif Delphi ou FPC ; il s’agit de maintenance des tests, commentaires ou diagnostics.",
+        "zh": "Delphi 和 FPC 应用代码不变；仅维护测试、注释或诊断。",
+        "ru": "Прикладной код Delphi и FPC не меняется: это обслуживание тестов, комментариев или диагностики."
+      },
+      "action": "none",
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "d00e8d157fcf53f1588f8194732733984400d6ab",
+      "headline": {
+        "en": "Delphi POSIX64 now rejects the invalid file handle sentinel",
+        "fr": "Delphi POSIX64 rejette désormais la valeur de handle invalide",
+        "zh": "Delphi POSIX64 现在可识别无效文件句柄",
+        "ru": "Delphi POSIX64 теперь отклоняет маркер недопустимого дескриптора"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "ValidHandle interprets POSIX file descriptors as signed 32-bit values even when THandle is 64-bit.",
+        "fr": "ValidHandle interprète les descripteurs POSIX en entiers signés de 32 bits même si THandle fait 64 bits.",
+        "zh": "即使 THandle 为 64 位，ValidHandle 也将 POSIX 文件描述符视为 32 位有符号值。",
+        "ru": "ValidHandle трактует файловый дескриптор POSIX как знаковое 32-битное число даже при 64-битном THandle."
+      },
+      "impact": {
+        "en": "On Delphi POSIX64 the RTL’s invalid handle is no longer mistaken for a usable descriptor; the change is in the POSIX implementation, not Windows.",
+        "fr": "Sous Delphi POSIX64 le handle invalide du RTL n’est plus pris pour un descripteur valide ; la correction concerne POSIX, pas Windows.",
+        "zh": "Delphi POSIX64 不再将 RTL 的无效句柄误判为可用描述符；变更限于 POSIX，而非 Windows。",
+        "ru": "На Delphi POSIX64 недопустимое значение RTL больше не считается дескриптором; изменение касается POSIX, а не Windows."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.os.posix"
+      ],
+      "api_changes": [
+        {
+          "symbol": "ValidHandle",
+          "change": "behaviour-changed"
+        }
+      ]
+    }
+  ]
+}
