@@ -1,0 +1,1070 @@
+{
+  "schema": "mormot2-monitor/raw@1",
+  "analysis_schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-05",
+  "repo": "synopse/mORMot2",
+  "generated_at": "2026-12-06T03:33:00Z",
+  "range": {
+    "since": "2026-12-04T23:00:00Z",
+    "until": "2026-12-05T23:00:00Z",
+    "base_sha": "c577a252e029c3a9c49c862b32f713a3287bb348",
+    "head_sha": "324dbee9913f208b3669a0b12e31bae4a37b5d65"
+  },
+  "version": {
+    "after": "2.4.18451",
+    "before": "2.4.18434"
+  },
+  "totals": {
+    "commits": 17,
+    "additions": 2421,
+    "deletions": 380
+  },
+  "commits": [
+    {
+      "sha": "324dbee9913f208b3669a0b12e31bae4a37b5d65",
+      "short_sha": "324dbee9",
+      "subject": "test: speed up CGI and external process tests and avoid debugger SIGPIPE",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T20:56:29Z",
+      "url": "https://github.com/synopse/mORMot2/commit/324dbee9913f208b3669a0b12e31bae4a37b5d65",
+      "parents": [
+        "20e2117b50c26d2a6a6a7c11dbb6b3806be8afa3"
+      ],
+      "stats": {
+        "additions": 122,
+        "deletions": 78,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18450\n+18451",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18450'\r\n+'2.4.18451'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -1888,6 +1888,7 @@ function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\n       delete(Output, 1, body) // should never happen - but safe\r\n     else\r\n     begin\r\n+      next := PUtf8Char(pointer(Output)) + body; // Delphi W1036 false positive\r\n       body := e - next;\r\n       if body = 0 then\r\n         FastAssignNew(Output)\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 20,
+          "deletions": 8,
+          "patch": "@@ -3897,6 +3897,10 @@ procedure TTestCoreBase.CheckStdinContent;\n     p.Free;\r\n     DeleteFile(WorkDir + 'mormot-stdin.tmp');\r\n   end;\r\n+  // the remaining tests intentionally close a pipe with a pending write\r\n+  if fOwner.MultiThread\r\n+     {$ifdef OSPOSIX} or IsDebuggerPresent {$endif} then\r\n+    exit; // SIGPIPE may stop the debugger even when ignored by the RTL\r\n   p := TExternalProcess.Create;\r\n   try\r\n     p.StdinContent := data;\r\n@@ -4087,9 +4091,10 @@ procedure TTestCoreBase.DoRunRedirect(Dummy: TObject);\n   CheckEqual(exitcode, 0, 'sigign');\r\n   CheckEqual(ChildIgnoresSigPipe(output), 0, 'sigign');\r\n   {$else}\r\n-  Run('kill -PIPE $$; echo alive', '', -SIGPIPE);\r\n+  if not IsDebuggerPresent and not fOwner.MultiThread then\r\n+    Run('kill -PIPE $$; echo alive', '', -SIGPIPE);\r\n   {$endif OSANDROID}\r\n-  if not IsDebuggerPresent then\r\n+  if not IsDebuggerPresent and not fOwner.MultiThread then\r\n   begin\r\n     {$ifdef FPC}\r\n     // a signal received by the calling thread should not abort the redirection\r\n@@ -4216,7 +4221,10 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n     p.Free;\r\n   end;\r\n   // full duplex: Write() blocks until cat output is read by the thread\r\n-  SetLength(data, 4 shl 20);\r\n+  if fOwner.MultiThread then\r\n+    SetLength(data, 256 shl 10)\r\n+  else\r\n+    SetLength(data, 4 shl 20);\r\n   for i := 1 to length(data) do\r\n     data[i] := AnsiChar(i * 7);\r\n   p := TExternalProcess.Create;\r\n@@ -4458,6 +4466,8 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n       p.Free;\r\n     end;\r\n   end;\r\n+  if fOwner.MultiThread or IsDebuggerPresent then\r\n+    exit; // deliberate SIGPIPE/EPIPE and process-wide leak checks\r\n   // the child should not inherit an ignored SIGPIPE, e.g. from a server\r\n   SigPipeIntercept;\r\n   p := TExternalProcess.Create;\r\n@@ -4474,8 +4484,6 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n   finally\r\n     p.Free;\r\n   end;\r\n-  if IsDebuggerPresent then\r\n-    exit; // those last tests are not debugger friendly\r\n   // writing to an ended process returns false, and raises no SIGPIPE\r\n   p := TExternalProcess.Create;\r\n   try\r\n@@ -4490,8 +4498,6 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n   finally\r\n     p.Free;\r\n   end;\r\n-  if fOwner.MultiThread then\r\n-    exit; // another thread is likely to open handles\r\n   // no handle nor zombie leak\r\n   files := OpenedHandles;\r\n   pid := 0;\r\n@@ -4643,7 +4649,11 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n   if not (wsWine in WindowsSpecs) then // findstr limination\r\n   begin\r\n     // full duplex: Write() blocks until findstr output is read by the thread\r\n-    for i := 1 to 300000 do\r\n+    if fOwner.MultiThread then\r\n+      files := 25000\r\n+    else\r\n+      files := 300000;\r\n+    for i := 1 to files do\r\n       Append(data, ['line ', i, #13#10]);\r\n     p := TExternalProcess.Create;\r\n     try\r\n@@ -4828,6 +4838,8 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n       p.Free;\r\n     end;\r\n   end;\r\n+  if fOwner.MultiThread then\r\n+    exit; // other threads may create handles, as in the POSIX test\r\n   // no handle leak\r\n   files := OpenedHandles;\r\n   for i := 1 to 100 do\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 99,
+          "deletions": 68,
+          "patch": "@@ -251,6 +251,7 @@   TNetworkProtocols = class(TSynTestCase)\n     /// validate THttpProxyServer local folder, remote URI and event sources\r\n     procedure DoHttpProxyServer(Sender: TObject);\r\n     procedure DoHttpFastCgi(Sender: TObject);\r\n+    procedure DoHttpCgi(Sender: TObject);\r\n     procedure DoFastCgiApp(Sender: TObject);\r\n     function DoProxyOriginRequest(Ctxt: THttpServerRequestAbstract): cardinal;\r\n     function DoProxyEventRequest(Ctxt: THttpServerRequestAbstract;\r\n@@ -13530,7 +13531,23 @@ procedure TNetworkProtocols.DoHttpFastCgi(Sender: TObject);\n   end;\r\n end;\r\n \r\n+type\r\n+  TTestCgiProxyServer = class(THttpProxyServer)\r\n+  public\r\n+    procedure ReapCgi;\r\n+  end;\r\n+\r\n+procedure TTestCgiProxyServer.ReapCgi;\r\n+begin\r\n+  CgiReap(false);\r\n+end;\r\n+\r\n procedure TNetworkProtocols.HttpCgi;\r\n+begin\r\n+  Run(DoHttpCgi, self, 'HttpCgi', true, false);\r\n+end;\r\n+\r\n+procedure TNetworkProtocols.DoHttpCgi(Sender: TObject);\r\n const\r\n   PORT = '18879';\r\n   POSIX_PYTHON = '/usr/bin/python3';\r\n@@ -13570,7 +13587,6 @@ procedure TNetworkProtocols.HttpCgi;\n     '    out.write(b\"Content-Type: application/octet-stream\\n\\n\")'#10 +\r\n     '    out.write(sys.stdin.buffer.read())'#10 +\r\n     'elif mode == \"/status\":'#10 +\r\n-    '    sys.stderr.write(\"CGI test diagnostic\\n\")'#10 +\r\n     '    out.write(b\"Status: 201 Created\\nContent-Type: text/plain\\n\\nok\")'#10 +\r\n     '    sys.exit(3)'#10 +\r\n     'elif mode == \"/redirect\":'#10 +\r\n@@ -13589,7 +13605,8 @@ procedure TNetworkProtocols.HttpCgi;\n     'elif mode == \"/transfer\":'#10 +\r\n     '    out.write(b\"Transfer-Encoding: chunked\\n\\n0\\r\\n\\r\\n\")'#10 +\r\n     'elif mode == \"/duplex\":'#10 +\r\n-    '    out.write(b\"Content-Type: text/plain\\n\\n\" + b\"x\" * 1048576)'#10 +\r\n+    '    size = int(env[\"CONTENT_LENGTH\"])'#10 +\r\n+    '    out.write(b\"Content-Type: text/plain\\n\\n\" + b\"x\" * size)'#10 +\r\n     '    out.flush()'#10 +\r\n     '    out.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest().encode())'#10 +\r\n     'elif mode in (\"/flood\", \"/closed\", \"/badclosed\", \"/tree\"):'#10 +\r\n@@ -13603,12 +13620,13 @@ procedure TNetworkProtocols.HttpCgi;\n     '    out.flush()'#10 +\r\n     '    if mode in (\"/closed\", \"/badclosed\"): os.close(1)'#10 +\r\n     '    else:'#10 +\r\n-    '        for i in range(256): out.write(b\"x\" * 8192)'#10 +\r\n+    '        for i in range(32): out.write(b\"x\" * 8192)'#10 +\r\n     '    time.sleep(30)'#10 +\r\n     'elif mode == \"/slow\":'#10 +\r\n     '    with open(\"started\", \"ab\") as f: f.write(b\"x\")'#10 +\r\n     '    time.sleep(30)'#10 +\r\n     'else:'#10 +\r\n+    '    sys.stdin.buffer.read()'#10 +\r\n     '    out.write(b\"Content-Type: text/plain\\r\\nX-App: one\\r\\n\\r\\n\")'#10 +\r\n     '    keys = (\"GATEWAY_INTERFACE\", \"REQUEST_METHOD\", \"SCRIPT_NAME\",'#10 +\r\n     '            \"PATH_INFO\", \"QUERY_STRING\", \"SERVER_PORT\", \"HTTP_X_TEST\",'#10 +\r\n@@ -13619,13 +13637,13 @@ procedure TNetworkProtocols.HttpCgi;\n     '    out.write(\"|\".join(vals).encode())'#10;\r\n var\r\n   settings: THttpProxyServerSettings;\r\n-  proxy: THttpProxyServer;\r\n+  proxy: TTestCgiProxyServer;\r\n   clt: THttpClientSocket;\r\n   raw: TCrtSocket;\r\n   pending: array[0 .. 2] of TCrtSocket;\r\n   line: RawUtf8;\r\n   dir, scriptfile, python: TFileName;\r\n-  body: RawByteString;\r\n+  body, unread: RawByteString;\r\n   i: PtrInt;\r\n   actual: integer;\r\n   tix, start: Int64;\r\n@@ -13665,9 +13683,11 @@ procedure TNetworkProtocols.HttpCgi;\n     untiltix: Int64;\r\n   begin\r\n     pid := GetInteger(pointer(StringFromFile(dir + name)));\r\n-    Check(pid > 0, 'recorded pid');\r\n+    if not Check(pid > 0, 'recorded pid') then\r\n+      exit;\r\n     untiltix := GetTickCount64 + 5000;\r\n     repeat\r\n+      proxy.ReapCgi; // do not wait for the periodic idle callback\r\n       {$ifdef OSPOSIX}\r\n       if (name = 'leader') and (pid > 0) then\r\n       begin\r\n@@ -13722,7 +13742,7 @@ procedure TNetworkProtocols.HttpCgi;\n     settings.AddCgi(dir, 'timeout', python).CgiTimeoutSec := 1;\r\n     settings.AddCgi(dir, 'limited', python).CgiMaxProcesses := 1;\r\n     settings.AddCgi(dir, 'direct');\r\n\n... [truncated, 7235 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "performance",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests",
+        "Network"
+      ],
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "20e2117b50c26d2a6a6a7c11dbb6b3806be8afa3",
+      "short_sha": "20e2117b",
+      "subject": "net: filter hop-by-hop CGI and FastCGI response headers",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T20:49:09Z",
+      "url": "https://github.com/synopse/mORMot2/commit/20e2117b50c26d2a6a6a7c11dbb6b3806be8afa3",
+      "parents": [
+        "e698212d6e5d36e98813cc54f2404d42c2dd78a0"
+      ],
+      "stats": {
+        "additions": 227,
+        "deletions": 96,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18449\n+18450",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18449'\r\n+'2.4.18450'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 176,
+          "deletions": 94,
+          "patch": "@@ -156,7 +156,8 @@ function FastCgiAppendParams(var Dest: TSynTempAdder;\n // and all other headers are returned CRLF separated as Headers\r\n // - on success, the headers are removed from Output, which becomes the body\r\n // - returns false if the headers are not terminated by a void line, or if\r\n-// a header line is invalid\r\n+// a header line is invalid or declares an unsupported transfer-coding\r\n+// - hop-by-hop response fields and fields named by Connection are removed\r\n function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\r\n   var ContentType, Headers: RawUtf8): boolean;\r\n \r\n@@ -1691,14 +1692,82 @@ function FastCgiAppendParams(var Dest: TSynTempAdder;\n end;\r\n \r\n const\r\n-  // the CGI headers which are not sent back as such to the HTTP client\r\n-  FCGI_CGIHEADER: array[0..4] of PAnsiChar = (\r\n+  // special CGI and connection-specific HTTP response headers\r\n+  FCGI_CGIHEADER: array[0..13] of PAnsiChar = (\r\n     'STATUS:',\r\n     'CONTENT-TYPE:',\r\n     'CONTENT-LENGTH:',\r\n     'LOCATION:',\r\n+    'CONNECTION:',\r\n+    'TRANSFER-ENCODING:',\r\n+    'KEEP-ALIVE:',\r\n+    'PROXY-CONNECTION:',\r\n+    'TE:',\r\n+    'TRAILER:',\r\n+    'UPGRADE:',\r\n+    'PROXY-AUTHENTICATE:',\r\n+    'PROXY-AUTHORIZATION:',\r\n     nil);\r\n \r\n+// parse a bounded, comma-separated list from an already validated field value\r\n+function CgiConnectionOptions(P: PUtf8Char; Len: PtrInt;\r\n+  var Options: TRawUtf8List): boolean;\r\n+var\r\n+  item: PUtf8Char;\r\n+  n: PtrInt;\r\n+  name: RawUtf8;\r\n+begin\r\n+  result := false;\r\n+  while (P <> nil) and (Len > 0) do\r\n+  begin\r\n+    n := GetNextItemBufferLen(P, Len, ',', item, {TrimValue=}true);\r\n+    if n = 0 then\r\n+      continue; // RFC 9110 list recipients ignore empty elements\r\n+    if not HttpTokenValid(item, n) then\r\n+      exit;\r\n+    FastSetString(name, item, n);\r\n+    // These are CGI metadata or necessary body metadata, never connection options.\r\n+    // Reject instead of applying them first and silently dropping them later.\r\n+    if IdemPropNameU(name, 'Status') or\r\n+       IdemPropNameU(name, 'Content-Type') or\r\n+       IdemPropNameU(name, 'Content-Length') or\r\n+       IdemPropNameU(name, 'Location') or\r\n+       IdemPropNameU(name, 'Content-Encoding') then\r\n+      exit;\r\n+    if Options = nil then\r\n+      Options := TRawUtf8List.CreateEx([fNoDuplicate]); // case-insensitive hash\r\n+    Options.Add(name);\r\n+  end;\r\n+  result := true;\r\n+end;\r\n+\r\n+// all lines in H were validated and end in CRLF: compact in place only if needed\r\n+procedure CgiRemoveConnectionHeaders(var H: TSynTempAdder; Options: TRawUtf8List);\r\n+var\r\n+  p, e, next, dest, colon: PUtf8Char;\r\n+  name: RawUtf8;\r\n+begin\r\n+  if (Options = nil) or (H.Size = 0) then\r\n+    exit;\r\n+  p := H.Buffer;\r\n+  e := p + H.Size;\r\n+  dest := p;\r\n+  while p < e do\r\n+  begin\r\n+    next := PosChar(p, e - p, #13) + 2; // each stored line ends in CRLF\r\n+    colon := PosChar(p, next - p, ':'); // each stored name has a colon\r\n+    FastSetString(name, p, colon - p);\r\n+    if not Options.Exists(name) then\r\n+    begin\r\n+      if dest <> p then\r\n+        MoveFast(p^, dest^, next - p);\r\n+      inc(dest, next - p);\r\n+    end;\r\n+    p := next;\r\n+  end;\r\n+  H.Size := dest - PUtf8Char(H.Buffer);\r\n+end;\r\n+\r\n function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\r\n   var ContentType, Headers: RawUtf8): boolean;\r\n var\r\n@@ -1707,6 +1776,7 @@ function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\n   location: boolean;\r\n   seen: set of 0..3;\r\n   h: TSynTempAdder; // no heap allocation up to 4KB of headers\r\n+  options: TRawUtf8List;\r\n begin\r\n   result := false;\r\n   Status := 0;\r\n@@ -1717,109 +1787,121 @@ function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\n   e := p + length(Output);\r\n   // limit the headers including the void line, but not the body\r\n   headerend := p + MinPtrInt(length(Output), 64 shl 10);\r\n+  options := nil;\r\n   h.Init;\r\n-  repeat\r\n-    if p >= headerend then\r\n-      break;\r\n-    // each line could en\n... [truncated, 6535 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 49,
+          "deletions": 0,
+          "patch": "@@ -12903,6 +12903,12 @@ procedure TNetworkProtocols.DoFastCgiApp(Sender: TObject);\n             text := 'Status: 103 Early Hints'#10#10\r\n           else if script = '/app/badheader.php' then\r\n             text := 'X-Test: a'#13'b'#10#10\r\n+          else if script = '/app/hop.php' then\r\n+            text := 'Content-Type: text/plain'#10'X-Drop: hidden'#10 +\r\n+                    'Connection: x-drop'#10'X-Keep: yes'#10 +\r\n+                    'Keep-Alive: timeout=42'#10#10'ok'\r\n+          else if script = '/app/transfer.php' then\r\n+            text := 'Transfer-Encoding: chunked'#10#10'0'#13#10#13#10\r\n           else if script = '/app/nohead.php' then\r\n             text := 'no header at all'\r\n           else if script = '/app/eof.php' then\r\n@@ -13141,6 +13147,34 @@ procedure TNetworkProtocols.DoHttpFastCgi(Sender: TObject);\n   ParseOutput('Location: /one'#10'Location: /two'#10#10, false);\r\n   ParseOutput('Set-Cookie: a=1'#10'Set-Cookie: b=2'#10#10, true);\r\n   CheckEqual(headers, 'Set-Cookie: a=1'#13#10'Set-Cookie: b=2');\r\n+  // hop-by-hop response fields, including extension fields named by Connection\r\n+  ParseOutput('X-Drop: first'#10'Connection: close, x-drop , '#9'X-Other'#10 +\r\n+    'X-DROP: second'#10'connection: , X-Late, , X-Drop'#10 +\r\n+    'x-other: hidden'#10'X-LATE: hidden'#10'X-Drop-Extra: kept'#10 +\r\n+    'Set-Cookie: a=1'#10'Set-Cookie: b=2'#10#10'body', true);\r\n+  CheckEqual(status, HTTP_SUCCESS);\r\n+  CheckEqual(headers, 'X-Drop-Extra: kept'#13#10 +\r\n+    'Set-Cookie: a=1'#13#10'Set-Cookie: b=2');\r\n+  CheckEqual(body, 'body');\r\n+  ParseOutput('Connection: keep-alive'#10'Keep-Alive: timeout=5'#10 +\r\n+    'Proxy-Connection: keep-alive'#10'TE: trailers'#10'T trailer: bad'#10#10,\r\n+    false); // even discarded fields must have valid syntax\r\n+  ParseOutput('Connection: keep-alive'#10'Keep-Alive: timeout=5'#10 +\r\n+    'Proxy-Connection: keep-alive'#10'TE: trailers'#10'Trailer: X-Sum'#10 +\r\n+    'Upgrade: websocket'#10'Proxy-Authenticate: Basic realm=\"proxy\"'#10 +\r\n+    'Proxy-Authorization: Basic abc'#10#10'body', true);\r\n+  CheckEqual(headers, '');\r\n+  CheckEqual(body, 'body');\r\n+  ParseOutput('Connection: bad name'#10#10, false);\r\n+  ParseOutput('Connection: x/y'#10#10, false);\r\n+  ParseOutput('Connection: Status'#10'Status: 200'#10#10, false);\r\n+  ParseOutput('Connection: Content-Type'#10'Content-Type: text/plain'#10#10, false);\r\n+  ParseOutput('Connection: Content-Length'#10'Content-Length: 1'#10#10'x', false);\r\n+  ParseOutput('Location: /other'#10'Connection: Location'#10#10, false);\r\n+  ParseOutput('Connection: Content-Encoding'#10'Content-Encoding: gzip'#10#10, false);\r\n+  ParseOutput('Transfer-Encoding: chunked'#10#10'0'#13#10#13#10, false);\r\n+  ParseOutput('Content-Encoding: gzip'#10#10'body', true);\r\n+  CheckEqual(headers, 'Content-Encoding: gzip');\r\n   ParseOutput('X-Test: ' + RawUtf8OfChar('x', (64 shl 10) - 10) + #10#10, true);\r\n   ParseOutput('X-Test: ' + RawUtf8OfChar('x', (64 shl 10) - 9) + #10#10, false);\r\n   ParseOutput('Content-Type: text/plain'#10#10 +\r\n@@ -13266,7 +13300,12 @@ procedure TNetworkProtocols.DoHttpFastCgi(Sender: TObject);\n     CheckEqual(Field(0), 'GET', 'exit code');\r\n     Expect('GET', '/app/stderr.php', HTTP_SUCCESS);\r\n     CheckEqual(Field(0), 'GET', 'stderr');\r\n+    Expect('GET', '/app/hop.php', HTTP_SUCCESS);\r\n+    CheckEqual(clt.Content, 'ok');\r\n+    CheckEqual(clt.HeaderGetValue('X-DROP'), '');\r\n+    CheckEqual(clt.HeaderGetValue('X-KEEP'), 'yes');\r\n     // invalid responses from the application\r\n+    Expect('GET', '/app/transfer.php', HTTP_BADGATEWAY);\r\n     Expect('GET', '/app/proto.php', HTTP_BADGATEWAY);\r\n     Expect('GET', '/app/internal.php', HTTP_BADGATEWAY);\r\n     Expect('GET', '/app/status.php', HTTP_BADGATEWAY);\r\n@@ -13544,6 +13583,11 @@ procedure TNetworkProtocols.HttpCgi;\n     '    out.write(b\"Status: 103 Early Hints\\n\\n\")'#10 +\r\n     'elif mode == \"/badheader\":'#10 +\r\n     '    out.write(b\"X-Test: a\\rb\\n\\n\")'#10 +\r\n+    'elif mode == \"/hop\":'#10 +\r\n+    '    out.\n... [truncated, 1092 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "e698212d6e5d36e98813cc54f2404d42c2dd78a0",
+      "short_sha": "e698212d",
+      "subject": "net: bound aggregate CGI buffer capacity",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T20:44:31Z",
+      "url": "https://github.com/synopse/mORMot2/commit/e698212d6e5d36e98813cc54f2404d42c2dd78a0",
+      "parents": [
+        "6f87bc008ccb06925a1d0645515b9a0465e0926d"
+      ],
+      "stats": {
+        "additions": 78,
+        "deletions": 8,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18448\n+18449",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18448'\r\n+'2.4.18449'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 35,
+          "deletions": 6,
+          "patch": "@@ -1095,7 +1095,7 @@   THttpProxyServerSettings = class(TSynAutoCreateFields)\n     fDiskCache: THttpProxyDisk;\r\n     fUrl: THttpProxyUrlSettingsObjArray;\r\n     fUrlSettingsClass: THttpProxyUrlSettingsClass;\r\n-    fCgiMaxProcesses: integer;\r\n+    fCgiMaxProcesses, fCgiMaxBufferedKB: integer;\r\n     // return a new non-nil URL settings instance, owned once added\r\n     function CreateUrlSettings: THttpProxyUrlSettings; virtual;\r\n   public\r\n@@ -1134,6 +1134,15 @@   THttpProxyServerSettings = class(TSynAutoCreateFields)\n     // - the default is 64 and replaces nonpositive values at startup\r\n     property CgiMaxProcesses: integer\r\n       read fCgiMaxProcesses write fCgiMaxProcesses;\r\n+    /// limit the reserved CGI buffer capacity across all routes, in KiB\r\n+    // - the default is 262144 (256 MiB) and replaces nonpositive values at startup\r\n+    // - each CGI reserves its CgiMaxOutputKB, the request body size and 64 KiB\r\n+    // for the final pipe read; the reservation is released when it is reaped\r\n+    // - requests exceeding the available capacity receive 503 before spawning\r\n+    // - this is an admission budget, not a limit on process RSS, allocator\r\n+    // overhead, temporary copies or responses already handed to the HTTP server\r\n+    property CgiMaxBufferedKB: integer\r\n+      read fCgiMaxBufferedKB write fCgiMaxBufferedKB;\r\n     /// define the HTTP/HTTPS server configuration\r\n     property Server: THttpProxyServerMainSettings\r\n       read fServer write fServer;\r\n@@ -1186,6 +1195,7 @@   TCgiProcess = class(TExternalProcess)\n     fRoute: THttpProxyUrl;\r\n     fHttpHandle: TConnectionAsyncHandle;\r\n     fDeadline: Int64;\r\n+    fOutputLimit, fReservedBytes: Int64;\r\n     procedure Pump; override;\r\n     procedure Cancel;\r\n     property ThreadDone: integer\r\n@@ -1267,8 +1277,9 @@   THttpProxyServer = class(TSynPersistent)\n     fHttpServerClass: THttpAsyncServerClass;\r\n     fBackgroundCount: integer; // detached workers still referencing this proxy\r\n     fCgi: TCgiProcessDynArray;\r\n+    fCgiReservedBytes: Int64;\r\n     fCgiStopping: boolean;\r\n-    fCgiSafe: TOSLightLock; // guards registration, route counts and shutdown\r\n+    fCgiSafe: TOSLightLock; // guards registration, counts, budget and shutdown\r\n     procedure CgiReap(Stop: boolean);\r\n     procedure BackgroundFinished(Sender: TObject);\r\n     function SetupTls(var tls: TNetTlsContext): boolean; virtual;\r\n@@ -2155,7 +2166,7 @@ procedure TCgiProcess.Pump;\n         if IsSet(fTerminated) then\r\n           exit;\r\n         n := DoPump(100);\r\n-        if length(fOutput) > Int64(fRoute.Settings.CgiMaxOutputKB) shl 10 then\r\n+        if length(fOutput) > fOutputLimit then\r\n         begin\r\n           error := 'CGI output limit exceeded';\r\n           status := HTTP_BADGATEWAY;\r\n@@ -2715,6 +2726,7 @@ constructor THttpProxyServerSettings.Create;\n   inherited Create;\r\n   // set default values in this main instance\r\n   fCgiMaxProcesses := 64;\r\n+  fCgiMaxBufferedKB := 256 shl 10;\r\n   fDiskCache.Path := Executable.ProgramFilePath + 'proxycache';\r\n   fDiskCache.TimeoutSec := 4 * SecsPerHour; // TTL on disk = 4 hours\r\n   fMemCache.MaxSizeKB := 4;\r\n@@ -2887,6 +2899,8 @@ procedure THttpProxyServer.Start(const aPrivateKeyPassword: SpiUtf8);\n   fCgiStopping := false;\r\n   if fSettings.CgiMaxProcesses <= 0 then\r\n     fSettings.CgiMaxProcesses := 64;\r\n+  if fSettings.CgiMaxBufferedKB <= 0 then\r\n+    fSettings.CgiMaxBufferedKB := 256 shl 10;\r\n   // compute THttpAsyncServer options from settings\r\n   hso := [hsoNoXPoweredHeader,  // we better hide ourself\r\n           hsoIncludeDateHeader, // as most proxies do\r\n@@ -2973,7 +2987,10 @@ procedure THttpProxyServer.CgiReap(Stop: boolean);\n           PtrArrayDelete(fCgi, i);\r\n         end;\r\n     for i := 0 to high(done) do\r\n+    begin\r\n       dec(done[i].fRoute.fCgiCount);\r\n+      dec(fCgiReservedBytes, done[i].fReservedBytes);\r\n+    end;\r\n   finally\r\n     fCgiSafe.UnLock;\r\n   end;\r\n@@ -3564,12 +3581,15 @@ function THttpProxyServer.OnCgi(Ctxt: THttpServerRequest;\n   \n... [truncated, 2212 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 41,
+          "deletions": 0,
+          "patch": "@@ -13583,6 +13583,7 @@ procedure TNetworkProtocols.HttpCgi;\n   dir, scriptfile, python: TFileName;\r\n   body: RawByteString;\r\n   i: PtrInt;\r\n+  actual: integer;\r\n   tix, start: Int64;\r\n \r\n   procedure Expect(const method, uri: RawUtf8; expected: integer;\r\n@@ -13790,6 +13791,46 @@ procedure TNetworkProtocols.HttpCgi;\n     clt := THttpClientSocket.Open('127.0.0.1', PORT);\r\n     Expect('GET', APP + '/status', HTTP_CREATED);\r\n     Expect('POST', '/timeout/test.py/slow', HTTP_GATEWAYTIMEOUT, '', body);\r\n+    // a default route and the 64 KiB route fit, including one read each\r\n+    FreeAndNil(clt);\r\n+    proxy.Stop;\r\n+    settings.CgiMaxProcesses := 64;\r\n+    settings.CgiMaxBufferedKB := 16384 + 64 + 2 * 64;\r\n+    settings.AddCgi(dir, 'broken', dir + 'missing-interpreter');\r\n+    proxy.Start;\r\n+    clt := THttpClientSocket.Open('127.0.0.1', PORT);\r\n+    DeleteFile(dir + 'started');\r\n+    raw := Send(APP + '/slow', '');\r\n+    try\r\n+      WaitFile('started', 1);\r\n+      Expect('GET', '/timeout/test.py/status', HTTP_UNAVAILABLE);\r\n+      Expect('GET', '/small/test.py/status', HTTP_CREATED);\r\n+      Expect('POST', '/small/test.py/status', HTTP_UNAVAILABLE, '', body);\r\n+      // shutdown must also release reservations for cancelled scripts\r\n+      FreeAndNil(clt);\r\n+      proxy.Stop;\r\n+    finally\r\n+      raw.Free;\r\n+    end;\r\n+    proxy.Start;\r\n+    clt := THttpClientSocket.Open('127.0.0.1', PORT);\r\n+    // the body itself can make a single request exceed the budget\r\n+    Expect('POST', APP + '/status', HTTP_UNAVAILABLE, '', body);\r\n+    // failed startup must not consume a reservation\r\n+    Expect('GET', '/broken/test.py/status', HTTP_BADGATEWAY);\r\n+    Expect('GET', APP + '/closed', HTTP_SUCCESS);\r\n+    CheckEnded('leader');\r\n+    // finished processes release their reservation (also on Windows, where\r\n+    // process exit may be observed before the background thread ends)\r\n+    tix := GetTickCount64 + 5000;\r\n+    repeat\r\n+      actual := clt.Request(APP + '/status', 'GET', 10000, '', '',\r\n+        'application/octet-stream');\r\n+      if actual <> HTTP_UNAVAILABLE then\r\n+        break;\r\n+      SleepHiRes(10);\r\n+    until GetTickCount64 >= tix;\r\n+    CheckEqual(actual, HTTP_CREATED, 'CGI reservation released');\r\n   finally\r\n     clt.Free;\r\n     proxy.Free;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "6f87bc008ccb06925a1d0645515b9a0465e0926d",
+      "short_sha": "6f87bc00",
+      "subject": "net: shared HTTP token validation charsets",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T20:39:50Z",
+      "url": "https://github.com/synopse/mORMot2/commit/6f87bc008ccb06925a1d0645515b9a0465e0926d",
+      "parents": [
+        "a3b6477c9c6fb47a313c2f1da5ae9b5301b39919"
+      ],
+      "stats": {
+        "additions": 56,
+        "deletions": 33,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.text.pas",
+          "status": "modified",
+          "additions": 14,
+          "deletions": 3,
+          "patch": "@@ -2418,9 +2418,15 @@   THttpCookies = record\n   end;\r\n   PHttpCookies = ^THttpCookies;\r\n \r\n+/// returns TRUE if the buffer contains a non-empty HTTP token\r\n+// - follows RFC 9110 section 5.6.2 token syntax, e.g. HTTP field names\r\n+// - P need not be zero terminated: exactly Len bytes are checked\r\n+function HttpTokenValid(P: PUtf8Char; Len: PtrInt): boolean;\r\n+\r\n /// returns TRUE if the buffer contains a valid HTTP cookie name\r\n-// - follows RFC 6265 section 4.1.1 token syntax\r\n+// - RFC 6265 section 4.1.1 uses the same token syntax as HttpTokenValid()\r\n function CookieNameValid(P: PUtf8Char; Len: PtrInt): boolean; overload;\r\n+  {$ifdef HASINLINE} inline; {$endif}\r\n \r\n /// returns TRUE if the supplied name is a valid HTTP cookie name\r\n function CookieNameValid(const Name: RawUtf8): boolean; overload;\r\n@@ -10930,7 +10936,7 @@ procedure THttpCookies.RetrieveCookie(const CookieName: RawUtf8;\n     FastAssignNew(DestValue);\r\n end;\r\n \r\n-function CookieNameValid(P: PUtf8Char; Len: PtrInt): boolean;\r\n+function HttpTokenValid(P: PUtf8Char; Len: PtrInt): boolean;\r\n begin\r\n   result := false;\r\n   if (P = nil) or\r\n@@ -10946,9 +10952,14 @@ function CookieNameValid(P: PUtf8Char; Len: PtrInt): boolean;\n   result := true;\r\n end;\r\n \r\n+function CookieNameValid(P: PUtf8Char; Len: PtrInt): boolean;\r\n+begin\r\n+  result := HttpTokenValid(P, Len);\r\n+end;\r\n+\r\n function CookieNameValid(const Name: RawUtf8): boolean;\r\n begin\r\n-  result := CookieNameValid(pointer(Name), length(Name));\r\n+  result := HttpTokenValid(pointer(Name), length(Name));\r\n end;\r\n \r\n function CookieFromHeaders(Headers: PUtf8Char; const Name: RawUtf8;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18447\n+18448",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18447'\r\n+'2.4.18448'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 23,
+          "deletions": 25,
+          "patch": "@@ -1726,17 +1726,9 @@ function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\n     end;\r\n     // parse this \"Name: value\" line\r\n     v := PosChar(p, len, ':');\r\n-    if (v = nil) or\r\n-       (v = p) then\r\n-      break;\r\n     // RFC 9110 field-name = token (no whitespace before the colon)\r\n-    q := p;\r\n-    while (q < v) and\r\n-          (q^ in ['A' .. 'Z', 'a' .. 'z', '0' .. '9',\r\n-                  '!', '#', '$', '%', '&', '''', '*', '+', '-', '.',\r\n-                  '^', '_', '`', '|', '~']) do\r\n-      inc(q);\r\n-    if q <> v then\r\n+    if (v = nil) or\r\n+       not HttpTokenValid(p, v - p) then\r\n       break;\r\n     inc(v);\r\n     while (v < p + len) and\r\n@@ -1754,9 +1746,10 @@ function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\n     if q <> p + len then\r\n       break;\r\n     known := IdemPPChar(p, @FCGI_CGIHEADER);\r\n-    if known in [0 .. 3] then\r\n+    if (known >= 0) and\r\n+       (known <= 3) then\r\n     begin\r\n-      if known in seen then\r\n+      if byte(known) in seen then\r\n         break; // duplicate singleton CGI header\r\n       include(seen, known);\r\n     end;\r\n@@ -2155,6 +2148,7 @@ procedure TCgiProcess.Pump;\n   mime, headers: RawUtf8;\r\n   error: PAnsiChar;\r\n begin\r\n+  error := nil;\r\n   try\r\n     try\r\n       repeat\r\n@@ -2174,26 +2168,30 @@ procedure TCgiProcess.Pump;\n           break;\r\n         end;\r\n         if n < 0 then\r\n-        begin\r\n-          if not IsSet(fTerminated) then\r\n-            if FastCgiParseOutput(RawByteString(fOutput), status, mime,\r\n-                 headers) then\r\n-              fRoute.fOwner.fServer.AsyncResponse(fHttpHandle, fOutput, mime,\r\n-                status, headers)\r\n-            else\r\n-              fRoute.fOwner.fServer.AsyncResponseError(fHttpHandle,\r\n-                'Invalid CGI response', HTTP_BADGATEWAY);\r\n-          exit;\r\n-        end;\r\n+          break;\r\n       until false;\r\n     finally\r\n-      // signal the owned group before reaping its leader, even after EOF\r\n+      // signal the owned group before reaping its leader or sending a response\r\n       DoSignal({hard=}true);\r\n+      if fStdinPosition <> 0 then\r\n+        EndStdinContent; // release any unsent request body on timeout/cancel\r\n     end;\r\n-    if not IsSet(fTerminated) then\r\n+    if IsSet(fTerminated) then\r\n+      exit;\r\n+    if error <> nil then\r\n     begin\r\n+      fOutput := ''; // release the failed response before waiting on HTTP\r\n       fRoute.fOwner.fLog.Add.Log(sllWarning, '% pid=%', [error, fPid], self);\r\n       fRoute.fOwner.fServer.AsyncResponseError(fHttpHandle, error, status);\r\n+    end\r\n+    else if FastCgiParseOutput(RawByteString(fOutput), status, mime, headers) then\r\n+      fRoute.fOwner.fServer.AsyncResponse(fHttpHandle, fOutput, mime,\r\n+        status, headers)\r\n+    else\r\n+    begin\r\n+      fOutput := '';\r\n+      fRoute.fOwner.fServer.AsyncResponseError(fHttpHandle,\r\n+        'Invalid CGI response', HTTP_BADGATEWAY);\r\n     end;\r\n   finally\r\n     fOutput := '';\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 17,
+          "deletions": 3,
+          "patch": "@@ -7892,6 +7892,12 @@ procedure TNetworkProtocols.HTTP;\n   Check(NoProxyMatch('localhost', 'example.com, localhost'));\r\n   Check(NoProxyMatch('192.168.1.10', '192.168.1.10'));\r\n   Check(not NoProxyMatch('192.168.1.10', '168.1.10'));\r\n+  // validate bounded HTTP tokens (RFC 9110)\r\n+  Check(HttpTokenValid('X-Test: value', 6));\r\n+  Check(not HttpTokenValid('X-Test: value', 7));\r\n+  Check(not HttpTokenValid('X-Test', 0));\r\n+  Check(not HttpTokenValid('X-Test', -1));\r\n+  Check(not HttpTokenValid(nil, 1));\r\n   // validate outgoing cookie names (RFC 6265)\r\n   Check(CookieNameValid('mORMot'));\r\n   Check(CookieNameValid('my-app'));\r\n@@ -13119,6 +13125,9 @@ procedure TNetworkProtocols.DoHttpFastCgi(Sender: TObject);\n   CheckEqual(status, HTTP_CREATED);\r\n   ParseOutput('Status: 599'#10#10, true);\r\n   CheckEqual(status, 599);\r\n+  ParseOutput('!#$%&''*+-.^_`|~0123456789ABCabc: yes'#10#10, true);\r\n+  CheckEqual(headers, '!#$%&''*+-.^_`|~0123456789ABCabc: yes');\r\n+  ParseOutput('Bad/Name: value'#10#10, false);\r\n   ParseOutput('Bad Name: value'#10#10, false);\r\n   ParseOutput('X-Test : value'#10#10, false);\r\n   ParseOutput('X-Test: a'#0'b'#10#10, false);\r\n@@ -13539,15 +13548,16 @@ procedure TNetworkProtocols.HttpCgi;\n     '    out.write(b\"Content-Type: text/plain\\n\\n\" + b\"x\" * 1048576)'#10 +\r\n     '    out.flush()'#10 +\r\n     '    out.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest().encode())'#10 +\r\n-    'elif mode in (\"/flood\", \"/closed\", \"/tree\"):'#10 +\r\n+    'elif mode in (\"/flood\", \"/closed\", \"/badclosed\", \"/tree\"):'#10 +\r\n     '    with open(\"leader\", \"w\") as f: f.write(str(os.getpid()))'#10 +\r\n     '    if mode == \"/tree\":'#10 +\r\n     '        subprocess.Popen([sys.executable, __file__, str(os.getpid())],'#10 +\r\n     '                         stdout=out)'#10 +\r\n     '        sys.exit()'#10 +\r\n-    '    out.write(b\"Content-Type: text/plain\\n\\nok\")'#10 +\r\n+    '    if mode == \"/badclosed\": out.write(b\"invalid response\")'#10 +\r\n+    '    else: out.write(b\"Content-Type: text/plain\\n\\nok\")'#10 +\r\n     '    out.flush()'#10 +\r\n-    '    if mode == \"/closed\": os.close(1)'#10 +\r\n+    '    if mode in (\"/closed\", \"/badclosed\"): os.close(1)'#10 +\r\n     '    else:'#10 +\r\n     '        for i in range(256): out.write(b\"x\" * 8192)'#10 +\r\n     '    time.sleep(30)'#10 +\r\n@@ -13714,6 +13724,10 @@ procedure TNetworkProtocols.HttpCgi;\n     Timing('stdout EOF', tix, 0, 5000);\r\n     CheckEnded('leader');\r\n     tix := GetTickCount64;\r\n+    Expect('POST', APP + '/badclosed', HTTP_BADGATEWAY, '', body);\r\n+    Timing('invalid stdout EOF with unread stdin', tix, 0, 5000);\r\n+    CheckEnded('leader');\r\n+    tix := GetTickCount64;\r\n     Expect('GET', '/timeout/test.py/tree', HTTP_GATEWAYTIMEOUT);\r\n     Timing('inherited stdout', tix, 850, 5000);\r\n     CheckEnded('child');\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.text",
+        "mormot.net.proxy"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "a3b6477c9c6fb47a313c2f1da5ae9b5301b39919",
+      "short_sha": "a3b6477c",
+      "subject": "net: hardened CGI/FastCGI responses",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T20:32:57Z",
+      "url": "https://github.com/synopse/mORMot2/commit/a3b6477c9c6fb47a313c2f1da5ae9b5301b39919",
+      "parents": [
+        "171790e76323cb7a5af99537490e7f68b31432ab"
+      ],
+      "stats": {
+        "additions": 113,
+        "deletions": 12,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18446\n+18447",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18446'\r\n+'2.4.18447'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 53,
+          "deletions": 10,
+          "patch": "@@ -1691,23 +1691,29 @@ function FastCgiAppendParams(var Dest: TSynTempAdder;\n function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\r\n   var ContentType, Headers: RawUtf8): boolean;\r\n var\r\n-  p, e, next, v: PUtf8Char;\r\n+  p, e, next, v, q, headerend: PUtf8Char;\r\n   len, body, known: PtrInt;\r\n   location: boolean;\r\n+  seen: set of 0..3;\r\n   h: TSynTempAdder; // no heap allocation up to 4KB of headers\r\n begin\r\n   result := false;\r\n   Status := 0;\r\n   location := false;\r\n+  seen := [];\r\n   body := -1;\r\n   p := pointer(Output);\r\n   e := p + length(Output);\r\n+  // limit the headers including the void line, but not the body\r\n+  headerend := p + MinPtrInt(length(Output), 64 shl 10);\r\n   h.Init;\r\n   repeat\r\n+    if p >= headerend then\r\n+      break;\r\n     // each line could end with LF or CRLF\r\n-    next := PosChar(p, e - p, #10);\r\n+    next := PosChar(p, headerend - p, #10);\r\n     if next = nil then\r\n-      break; // the headers are not ended by a void line\r\n+      break; // missing void line or headers exceed 64KB\r\n     len := next - p;\r\n     inc(next);\r\n     if (len <> 0) and\r\n@@ -1723,15 +1729,54 @@ function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\n     if (v = nil) or\r\n        (v = p) then\r\n       break;\r\n-    repeat\r\n+    // RFC 9110 field-name = token (no whitespace before the colon)\r\n+    q := p;\r\n+    while (q < v) and\r\n+          (q^ in ['A' .. 'Z', 'a' .. 'z', '0' .. '9',\r\n+                  '!', '#', '$', '%', '&', '''', '*', '+', '-', '.',\r\n+                  '^', '_', '`', '|', '~']) do\r\n+      inc(q);\r\n+    if q <> v then\r\n+      break;\r\n+    inc(v);\r\n+    while (v < p + len) and\r\n+          (v^ in [' ', #9]) do\r\n       inc(v);\r\n-    until v^ <> ' ';\r\n+    // allow HTAB and obs-text, but not NUL, CR or other control characters\r\n+    q := v;\r\n+    while q < p + len do\r\n+    begin\r\n+      if ((q^ < ' ') and (q^ <> #9)) or\r\n+         (q^ = #127) then\r\n+        break;\r\n+      inc(q);\r\n+    end;\r\n+    if q <> p + len then\r\n+      break;\r\n     known := IdemPPChar(p, @FCGI_CGIHEADER);\r\n+    if known in [0 .. 3] then\r\n+    begin\r\n+      if known in seen then\r\n+        break; // duplicate singleton CGI header\r\n+      include(seen, known);\r\n+    end;\r\n     case known of\r\n       0: // STATUS:\r\n-        Status := GetCardinal(v);\r\n+        begin\r\n+          if (p + len - v < 3) or\r\n+             ((v + 3 < p + len) and not (v[3] in [' ', #9])) then\r\n+            break;\r\n+          Status := GetCardinal(v, v + 3);\r\n+          if (Status < 200) or\r\n+             (Status > 599) then\r\n+            break;\r\n+        end;\r\n       1: // CONTENT-TYPE:\r\n-        FastSetString(ContentType, v, p + len - v);\r\n+        begin\r\n+          if (v < p + len) and (v^ = '!') then\r\n+            break; // reserved for internal HTTP server responses\r\n+          FastSetString(ContentType, v, p + len - v);\r\n+        end;\r\n       2: // CONTENT-LENGTH:\r\n         ; // ignored: computed by the HTTP server from the actual body\r\n     else\r\n@@ -1749,9 +1794,7 @@ function FastCgiParseOutput(var Output: RawByteString; out Status: integer;\n       Status := HTTP_FOUND\r\n     else\r\n       Status := HTTP_SUCCESS;\r\n-  if (body < 0) or\r\n-     (Status < 100) or\r\n-     (Status > 599) then\r\n+  if body < 0 then\r\n   begin\r\n     h.Store.Done;\r\n     exit;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 58,
+          "deletions": 0,
+          "patch": "@@ -12889,6 +12889,14 @@ procedure TNetworkProtocols.DoFastCgiApp(Sender: TObject);\n                     'X-Lf: yes'#10#10'lf body'\r\n           else if script = '/app/redir.php' then\r\n             text := 'Location: /other'#13#10#13#10\r\n+          else if script = '/app/internal.php' then\r\n+            text := 'Content-Type: ' + STATICFILE_CONTENT_TYPE + #10#10'not-a-file'\r\n+          else if script = '/app/status.php' then\r\n+            text := 'Status: invalid'#10#10\r\n+          else if script = '/app/info.php' then\r\n+            text := 'Status: 103 Early Hints'#10#10\r\n+          else if script = '/app/badheader.php' then\r\n+            text := 'X-Test: a'#13'b'#10#10\r\n           else if script = '/app/nohead.php' then\r\n             text := 'no header at all'\r\n           else if script = '/app/eof.php' then\r\n@@ -13092,6 +13100,43 @@ procedure TNetworkProtocols.DoHttpFastCgi(Sender: TObject);\n   ParseOutput(': no name'#10#10'body', false);\r\n   ParseOutput('Status: 99'#10#10'body', false);\r\n   ParseOutput('Status: 600'#10#10'body', false);\r\n+  ParseOutput('Content-Type: ' + STATICFILE_CONTENT_TYPE + #10#10'not-a-file', false);\r\n+  ParseOutput('Content-Type: ' + NORESPONSE_CONTENT_TYPE + #10#10, false);\r\n+  ParseOutput('Content-Type: !other'#10#10, false);\r\n+  ParseOutput('content-type:'#9 + STATICFILE_CONTENT_TYPE + #10#10, false);\r\n+  ParseOutput('Status: '#10#10, false);\r\n+  ParseOutput('Status: invalid'#10#10, false);\r\n+  ParseOutput('Status: invalid'#10'Location: /other'#10#10, false);\r\n+  ParseOutput('Status: 0200'#10#10, false);\r\n+  ParseOutput('Status: 2000'#10#10, false);\r\n+  ParseOutput('Status: 200OK'#10#10, false);\r\n+  ParseOutput('Status: 2x0'#10#10, false);\r\n+  ParseOutput('Status: 103 Early Hints'#10#10, false);\r\n+  ParseOutput('Status: 199'#10#10, false);\r\n+  ParseOutput('Status: 200'#10#10, true);\r\n+  CheckEqual(status, HTTP_SUCCESS);\r\n+  ParseOutput('Status:'#9'201 Created'#10#10, true);\r\n+  CheckEqual(status, HTTP_CREATED);\r\n+  ParseOutput('Status: 599'#10#10, true);\r\n+  CheckEqual(status, 599);\r\n+  ParseOutput('Bad Name: value'#10#10, false);\r\n+  ParseOutput('X-Test : value'#10#10, false);\r\n+  ParseOutput('X-Test: a'#0'b'#10#10, false);\r\n+  ParseOutput('X-Test: a'#13'b'#10#10, false);\r\n+  ParseOutput('X-Test: a'#127'b'#10#10, false);\r\n+  ParseOutput('X-Test: a'#9'b'#10#10, true);\r\n+  CheckEqual(headers, 'X-Test: a'#9'b');\r\n+  ParseOutput('Status: 200'#10'status: 201'#10#10, false);\r\n+  ParseOutput('Content-Type: text/plain'#10'content-type: text/html'#10#10, false);\r\n+  ParseOutput('Content-Length: 1'#10'Content-Length: 1'#10#10'x', false);\r\n+  ParseOutput('Location: /one'#10'Location: /two'#10#10, false);\r\n+  ParseOutput('Set-Cookie: a=1'#10'Set-Cookie: b=2'#10#10, true);\r\n+  CheckEqual(headers, 'Set-Cookie: a=1'#13#10'Set-Cookie: b=2');\r\n+  ParseOutput('X-Test: ' + RawUtf8OfChar('x', (64 shl 10) - 10) + #10#10, true);\r\n+  ParseOutput('X-Test: ' + RawUtf8OfChar('x', (64 shl 10) - 9) + #10#10, false);\r\n+  ParseOutput('Content-Type: text/plain'#10#10 +\r\n+    RawUtf8OfChar('x', 64 shl 10), true);\r\n+  CheckEqual(length(body), 64 shl 10, 'header limit excludes body');\r\n   // end-to-end: a FastCGI application behind a THttpProxyServer\r\n   fcgibig := RandomWinAnsi(200 shl 10); // sent back as several records\r\n   fcgirequests := 0;\r\n@@ -13214,6 +13259,10 @@ procedure TNetworkProtocols.DoHttpFastCgi(Sender: TObject);\n     CheckEqual(Field(0), 'GET', 'stderr');\r\n     // invalid responses from the application\r\n     Expect('GET', '/app/proto.php', HTTP_BADGATEWAY);\r\n+    Expect('GET', '/app/internal.php', HTTP_BADGATEWAY);\r\n+    Expect('GET', '/app/status.php', HTTP_BADGATEWAY);\r\n+    Expect('GET', '/app/info.php', HTTP_BADGATEWAY);\r\n+    Expect('GET', '/app/badheader.php', HTTP_BADGATEWAY);\r\n     Expect('GET', '/app/nohead.php', HTTP_BADGATEWAY);\r\n     Expect('GET', '/app/close.php', HTTP_BADGATEWAY);\r\n     // new incoming connections, once the closed FastCGI connections reached\r\n@@ -13480,6 +13529,12 @@ procedure TNe\n... [truncated, 1180 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "171790e76323cb7a5af99537490e7f68b31432ab",
+      "short_sha": "171790e7",
+      "subject": "test: refactored previous tests",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T20:29:01Z",
+      "url": "https://github.com/synopse/mORMot2/commit/171790e76323cb7a5af99537490e7f68b31432ab",
+      "parents": [
+        "f3621cf63db4ee52ee0c06cd73f6170c717a88ba"
+      ],
+      "stats": {
+        "additions": 27,
+        "deletions": 11,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 8,
+          "deletions": 0,
+          "patch": "@@ -4346,6 +4346,14 @@ function PosixFileNames(const Folder: TFileName; Recursive: boolean;\n // - Windows does not allow to change the process name at all\r\n function PosixSetProcessName(const Name: RawUtf8): boolean;\r\n \r\n+/// change POSIX file permissions, e.g. $1ed for octal 0755\r\n+function PosixFileSetMode(const FileName: TFileName;\r\n+  Mode: cardinal): boolean;\r\n+\r\n+/// check if a POSIX process group with ID > 1 still exists\r\n+// - an inaccessible group is considered to exist\r\n+function PosixProcessGroupExists(GroupID: integer): boolean;\r\n+\r\n {$ifdef OSLINUXANDROID}\r\n var\r\n   /// the UID of the current POSIX User retrieved at startup from aux vectors\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.posix.inc",
+          "status": "modified",
+          "additions": 15,
+          "deletions": 0,
+          "patch": "@@ -2031,6 +2031,21 @@ begin\n   FileCreateDateTime^ := ctime;\r\n end;\r\n \r\n+function PosixFileSetMode(const FileName: TFileName;\r\n+  Mode: cardinal): boolean;\r\n+begin\r\n+  result := (FileName <> '') and\r\n+            (PosixChmod(FileName, mode_t(Mode)) = 0);\r\n+end;\r\n+\r\n+function PosixProcessGroupExists(GroupID: integer): boolean;\r\n+begin\r\n+  result := false;\r\n+  if GroupID > 1 then\r\n+    result := (fpkill(-GroupID, 0) = 0) or\r\n+              (fpgeterrno <> ESysESRCH);\r\n+end;\r\n+\r\n function FileIsExecutable(const FileName: TFileName): boolean;\r\n var\r\n   st: TStat;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18445\n+18446",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18445'\r\n+'2.4.18446'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 9,
+          "patch": "@@ -326,13 +326,6 @@   TNetworkProtocols = class(TSynTestCase)\n implementation\r\n \r\n uses\r\n-  {$ifdef OSPOSIX}\r\n-  {$ifdef FPC}\r\n-  baseunix,\r\n-  {$else}\r\n-  mormot.core.os.delphi,\r\n-  {$endif FPC}\r\n-  {$endif OSPOSIX}\r\n   mormot.core.mvc;\r\n \r\n var\r\n@@ -13568,7 +13561,7 @@ procedure TNetworkProtocols.HttpCgi;\n       {$ifdef OSPOSIX}\r\n       if (name = 'leader') and (pid > 0) then\r\n       begin\r\n-        if (fpkill(-pid, 0) <> 0) and (fpgeterrno = ESysESRCH) then\r\n+        if not PosixProcessGroupExists(pid) then\r\n           break; // the whole CGI process group is gone\r\n       end\r\n       else\r\n@@ -13646,7 +13639,7 @@ procedure TNetworkProtocols.HttpCgi;\n     Expect('GET', '/cgi/other.txt', HTTP_NOTFOUND);\r\n     Expect('GET', '/direct/test.py', HTTP_FORBIDDEN);\r\n     {$ifdef OSPOSIX}\r\n-    CheckEqual(fpchmod(pointer(StringToUtf8(scriptfile)), 493), 0, 'chmod');\r\n+    Check(PosixFileSetMode(scriptfile, $1ed), 'chmod');\r\n     Expect('GET', '/direct/test.py/status', HTTP_CREATED);\r\n     {$endif OSPOSIX}\r\n     tix := GetTickCount64;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "tests",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests",
+        "Core"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.os.posix"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "f3621cf63db4ee52ee0c06cd73f6170c717a88ba",
+      "short_sha": "f3621cf6",
+      "subject": "core: fixed Windows process containment",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T20:25:04Z",
+      "url": "https://github.com/synopse/mORMot2/commit/f3621cf63db4ee52ee0c06cd73f6170c717a88ba",
+      "parents": [
+        "2d8331760758c976172e8220c01463dd328d46f6"
+      ],
+      "stats": {
+        "additions": 41,
+        "deletions": 10,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 7,
+          "deletions": 2,
+          "patch": "@@ -6261,13 +6261,16 @@ function HandleCtrlC(const OnClose: TThreadMethod): boolean;\n /// define a Windows Job with the flags to close associated processes together\r\n // - warning: parent process should include the CREATE_BREAKAWAY_FROM_JOB flag\r\n // - will create a new Job with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and\r\n-// JOB_OBJECT_LIMIT_BREAKAWAY_OK\r\n+// (by default) JOB_OBJECT_LIMIT_BREAKAWAY_OK\r\n+// - allowBreakaway=false disables explicit CREATE_BREAKAWAY_FROM_JOB;\r\n+// use both options=false for strict process-tree containment\r\n // - allowSilentBreakaway=true will set JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK\r\n // to avoid any unexpected behavior in sensitive child process (which may not\r\n // include CREATE_BREAKAWAY_FROM_JOB themselves, e.g. ServiceUI.exe)\r\n // - you should later call CloseHandle() on the returned handle, if not 0 \r\n function CreateJobToClose(parentpid: cardinal; const ctxt: ShortString;\r\n-  allowSilentBreakaway: boolean = false): THandle;\r\n+  allowSilentBreakaway: boolean = false;\r\n+  allowBreakaway: boolean = true): THandle;\r\n \r\n /// associate a process to a Windows Job created by CreateJobToClose()\r\n // - is called usually just after CreateJobToClose()\r\n@@ -6601,6 +6604,8 @@ function RunCommandWin(const cmd: TFileName; waitfor: boolean;\n   // instance is released - and on Windows, when the current process ends:\r\n   // on Linux, FreeBSD and MacOS, the ended process is then not reaped\r\n   // before this instance is released, so that its process group is kept\r\n+  // - on Windows, Start() fails if roCloseChildren cannot be enforced,\r\n+  // and explicit/silent breakaway from its job is disabled\r\n   // - RunRedirect() is implemented over this class on POSIX, from the calling\r\n   // thread, but still uses RunCommandWin() on Windows\r\n   TExternalProcess = class(TSynPersistent)\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.windows.inc",
+          "status": "modified",
+          "additions": 23,
+          "deletions": 6,
+          "patch": "@@ -4703,7 +4703,7 @@ function GetExitCodeProcess(hProcess: THandle; out lpExitCode: cardinal): BOOL;\n   stdcall; external kernel32;\r\n \r\n function CreateJobToClose(parentpid: cardinal; const ctxt: ShortString;\r\n-   allowSilentBreakaway: boolean): THandle;\r\n+   allowSilentBreakaway, allowBreakaway: boolean): THandle;\r\n var\r\n   security: TSecurityAttributes;\r\n   limits: TJobObjectExtendedLimitInformation;\r\n@@ -4722,7 +4722,9 @@ begin\n     exit;\r\n   end;\r\n   FillCharFast(limits, SizeOf(limits), 0);\r\n-  flags := JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE or JOB_OBJECT_LIMIT_BREAKAWAY_OK;\r\n+  flags := JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;\r\n+  if allowBreakaway then\r\n+    flags := flags or JOB_OBJECT_LIMIT_BREAKAWAY_OK;\r\n   if allowSilentBreakaway then // relaxed for children (e.g. ServiceUI.exe)\r\n     flags := flags or JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;\r\n   limits.BasicLimitInformation.LimitFlags := flags;\r\n@@ -5373,13 +5375,28 @@ begin\n   // put the process in its own job, to terminate it with its children\r\n   if roCloseChildren in options then\r\n     fJob := CreateJobToClose(pi.dwProcessId, 'ExternalProcess',\r\n-      {allowSilentBreakaway=}false) // false: children should stay in the job\r\n+      {allowSilentBreakaway=}false, {allowBreakaway=}false)\r\n   else\r\n     fJob := CreateJobObjectA(nil, nil);\r\n   if (fJob <> 0) and\r\n-     not AssignProcessToJobObject(fJob, pi.hProcess) then\r\n-    CloseValid(fJob); // e.g. before Windows 8 in a job with no breakaway\r\n-  ResumeThread(pi.hThread);\r\n+     not AssignJobToProcess(fJob, pi.hProcess, 'ExternalProcess') then\r\n+    CloseValid(fJob);\r\n+  // With roCloseChildren, never resume a child if containment failed.\r\n+  created := not ((roCloseChildren in options) and (fJob = 0));\r\n+  if created then\r\n+    created := ResumeThread(pi.hThread) <> cardinal(-1);\r\n+  if not created then\r\n+  begin\r\n+    TerminateProcess(pi.hProcess, 255);\r\n+    CloseHandle(pi.hThread);\r\n+    CloseHandle(pi.hProcess);\r\n+    CloseValid(fJob);\r\n+    CloseValid(inw);\r\n+    CloseValid(outr);\r\n+    CloseValid(errr);\r\n+    CloseValid(fWakeUpRead);\r\n+    exit; // fState is still epsFailed\r\n+  end;\r\n   CloseHandle(pi.hThread);\r\n   fProcess := pi.hProcess;\r\n   fPid := pi.dwProcessId;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18441\n+18445",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18441'\r\n+'2.4.18445'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 9,
+          "deletions": 0,
+          "patch": "@@ -13459,6 +13459,15 @@ procedure TNetworkProtocols.HttpCgi;\n     '        assert job and k.IsProcessInJob(c.c_void_p(-1), job, c.byref(member))'#10 +\r\n     '        k.CloseHandle(job)'#10 +\r\n     '        assert member.value'#10 +\r\n+    '        try:'#10 +\r\n+    '            flags = getattr(subprocess, \"CREATE_BREAKAWAY_FROM_JOB\", 0x01000000)'#10 +\r\n+    '            escaped = subprocess.Popen([sys.executable, \"-c\", \"pass\"],'#10 +\r\n+    '                                       creationflags=flags)'#10 +\r\n+    '        except OSError as exc:'#10 +\r\n+    '            assert exc.winerror == 5'#10 +\r\n+    '        else:'#10 +\r\n+    '            escaped.wait()'#10 +\r\n+    '            raise AssertionError(\"unexpected job breakaway\")'#10 +\r\n     '    else:'#10 +\r\n     '        assert os.getpgrp() == parent'#10 +\r\n     '    with open(\"child\", \"w\") as f: f.write(str(os.getpid()))'#10 +\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.os.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "2d8331760758c976172e8220c01463dd328d46f6",
+      "short_sha": "2d833176",
+      "subject": "Merge pull request #855 from zen010101/net-proxy-cgi2",
+      "body": "net: plain CGI execution in THttpProxyServer - see #388",
+      "author": "ab",
+      "date": "2026-12-05T20:16:42Z",
+      "url": "https://github.com/synopse/mORMot2/commit/2d8331760758c976172e8220c01463dd328d46f6",
+      "parents": [
+        "784bfb4df91ab5a9b5e4e065a277bc2cc3bf74de",
+        "8a8a97d0b794401f79d03a9987ea0d10de3ed0a7"
+      ],
+      "stats": {
+        "additions": 851,
+        "deletions": 45,
+        "files": 6
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 41,
+          "deletions": 0,
+          "patch": "@@ -6621,6 +6621,8 @@   TExternalProcess = class(TSynPersistent)\n     {$endif OSWINDOWS}\r\n     fOnOutput, fOnError: TOnRedirect;\r\n     fOutput, fError: RawUtf8;\r\n+    fStdinContent: RawByteString;\r\n+    fStdinPosition: PtrInt; // one-based while the pump owns stdin\r\n     fStdinSafe: TOSLightLock;         // Write() may block: use an OS lock\r\n     procedure SetFlag(f: TExternalProcessFlag; v: boolean = true);\r\n     function IsSet(f: TExternalProcessFlag): boolean;\r\n@@ -6636,7 +6638,11 @@   TExternalProcess = class(TSynPersistent)\n     procedure DoCloseStdin;\r\n     procedure DoClose;\r\n     procedure DoWakeUp;\r\n+    function DoWriteSome(p: pointer; len: integer): integer;\r\n     // cross-platform methods\r\n+    procedure SetStdinContent(const data: RawByteString);\r\n+    procedure EndStdinContent;\r\n+    function PumpStdin: boolean;\r\n     function StartThread: boolean;\r\n     procedure DoOutput(p: pointer; len: PtrInt; iserror: boolean);\r\n     function WaitExit(endtix: Int64): boolean;\r\n@@ -6722,6 +6728,13 @@   TExternalProcess = class(TSynPersistent)\n     /// the options used by Start()\r\n     property Options: TRunOptions\r\n       read fOptions;\r\n+    /// optional input to send while reading the process output\r\n+    // - set before Start() with roStdinPipe, even for empty input, to close\r\n+    // stdin after the last byte or when the output reaches EOF\r\n+    // - the pump owns stdin until then: do not call Write(),\r\n+    // WriteAndCloseStdin() or CloseStdin() with this property\r\n+    property StdinContent: RawByteString\r\n+      read fStdinContent write SetStdinContent;\r\n     /// optional callback receiving the stdout content\r\n     // - should be set before Start(), and is called from the background thread\r\n     // - the content is not appended to the ReadAvailable buffer, and the\r\n@@ -13972,6 +13985,34 @@ function TExternalProcess.Start(const args: array of TRunArg;\n             StartThread;\r\n end;\r\n \r\n+procedure TExternalProcess.SetStdinContent(const data: RawByteString);\r\n+begin\r\n+  fStdinContent := data;\r\n+  fStdinPosition := 1;\r\n+end;\r\n+\r\n+procedure TExternalProcess.EndStdinContent;\r\n+begin\r\n+  DoCloseStdin;\r\n+  fStdinContent := '';\r\n+  fStdinPosition := 0;\r\n+end;\r\n+\r\n+function TExternalProcess.PumpStdin: boolean;\r\n+var\r\n+  n: PtrInt;\r\n+begin\r\n+  n := length(fStdinContent) - fStdinPosition + 1;\r\n+  if n > 0 then\r\n+    n := DoWriteSome(@fStdinContent[fStdinPosition], MinPtrInt(n, 4096));\r\n+  result := n > 0;\r\n+  if result then\r\n+    inc(fStdinPosition, n);\r\n+  if (n < 0) or\r\n+     (fStdinPosition > length(fStdinContent)) then\r\n+    EndStdinContent;\r\n+end;\r\n+\r\n procedure TExternalProcess.Pump;\r\n begin\r\n   while not IsSet(fTerminated) and\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.posix.inc",
+          "status": "modified",
+          "additions": 25,
+          "deletions": 4,
+          "patch": "@@ -5628,6 +5628,10 @@ const\n   // same values on Linux, BSD and MacOS - not defined by the RTL on Linux\r\n   FCNTL_DUPFD   = 0;\r\n   FCNTL_CLOEXEC = 1;\r\n+  {$ifdef DELPHIPOSIX}\r\n+  F_SETFL = 4;\r\n+  POLLOUT = 4;\r\n+  {$endif DELPHIPOSIX}\r\n \r\n procedure CloseValid(var fd: cint);\r\n begin\r\n@@ -5908,6 +5912,9 @@ begin\n       (nul < 0)) or\r\n      ((roStderrPipe in options) and\r\n       not NewPipe(errp)) or\r\n+     ((fStdinPosition <> 0) and\r\n+      ((inp[1] < 0) or\r\n+       (fpfcntl(inp[1], F_SETFL, O_NONBLOCK) < 0))) or\r\n      not NewPipe(rep) or\r\n      (withthread and\r\n       not NewPipe(wake)) then\r\n@@ -6109,16 +6116,16 @@ end;\n \r\n function TExternalProcess.DoPump(timeoutms: integer): integer;\r\n var\r\n-  p: array[0 .. 2] of TPollFD;\r\n+  p: array[0 .. 3] of TPollFD;\r\n   n, i: PtrInt;\r\n   r: ssize_t;\r\n   fd: cint;\r\n   buf: TBuffer64K;\r\n \r\n-  procedure Add(h: cint);\r\n+  procedure Add(h: cint; events: integer = POLLIN or POLLPRI);\r\n   begin\r\n     p[n].fd := h;\r\n-    p[n].events := POLLIN or POLLPRI;\r\n+    p[n].events := events;\r\n     p[n].revents := 0;\r\n     inc(n);\r\n   end;\r\n@@ -6136,14 +6143,18 @@ begin\n   end;\r\n   if fWakeUpRead >= 0 then\r\n     Add(fWakeUpRead);\r\n+  if fStdinPosition <> 0 then\r\n+    Add(fStdin, POLLOUT);\r\n   result := 0;\r\n   if FpPoll(@p, n, timeoutms) <= 0 then\r\n     exit; // timeout or EINTR\r\n   for i := 0 to n - 1 do\r\n     if p[i].revents <> 0 then\r\n     begin\r\n       fd := p[i].fd;\r\n-      if fd = fWakeUpRead then\r\n+      if (fStdinPosition <> 0) and (fd = fStdin) then\r\n+        PumpStdin\r\n+      else if fd = fWakeUpRead then\r\n         fpread(fd, @buf, 16) // from DoWakeUp: the caller checks fTerminated\r\n       else\r\n       begin\r\n@@ -6167,12 +6178,22 @@ begin\n   if (fStdout < 0) and\r\n      (fStderr < 0) then\r\n   begin\r\n+    if fStdinPosition <> 0 then\r\n+      EndStdinContent;\r\n     SetFlag(fOutputEof);\r\n     if result = 0 then\r\n       result := -1;\r\n   end;\r\n end;\r\n \r\n+function TExternalProcess.DoWriteSome(p: pointer; len: integer): integer;\r\n+begin\r\n+  result := fpwrite(fStdin, p, len);\r\n+  if (result < 0) and\r\n+     (fpgeterrno in [ESysEAGAIN, ESysEINTR]) then\r\n+    result := 0;\r\n+end;\r\n+\r\n function TExternalProcess.DoWrite(p: pointer; len: PtrInt): boolean;\r\n var\r\n   w: ssize_t;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.windows.inc",
+          "status": "modified",
+          "additions": 31,
+          "deletions": 2,
+          "patch": "@@ -5253,7 +5253,13 @@ begin\n   if not CreatePipe(outr, outw, nil, 0) then\r\n     exit;\r\n   if roStdinPipe in options then\r\n-    CreatePipe(inr, inw, nil, 0)\r\n+  begin\r\n+    if fStdinPosition <> 0 then\r\n+      n := 65536 // allow several nonblocking 4 KiB writes per poll\r\n+    else\r\n+      n := 0;\r\n+    CreatePipe(inr, inw, nil, n);\r\n+  end\r\n   else if roStdinNull in options then\r\n     inr := CreateFileW('NUL', GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_WRITE,\r\n       nil, OPEN_EXISTING, 0, 0)\r\n@@ -5267,7 +5273,11 @@ begin\n     errw := outw\r\n   else\r\n     errw := DuplicateStdHandle(STD_ERROR_HANDLE);\r\n-  if ((roStdinPipe in options) and\r\n+  flags := PIPE_NOWAIT;\r\n+  if ((fStdinPosition <> 0) and\r\n+      ((inw = 0) or\r\n+       not SetNamedPipeHandleState(inw, flags, nil, nil))) or\r\n+     ((roStdinPipe in options) and\r\n       (inw = 0)) or\r\n      ((roStderrPipe in options) and\r\n       (errr = 0)) then\r\n@@ -5430,6 +5440,7 @@ function TExternalProcess.DoPump(timeoutms: integer): integer;\n var\r\n   endtix: Int64;\r\n   ms: cardinal;\r\n+  wrote: boolean;\r\n   buf: TBuffer64K;\r\n \r\n   // anonymous pipes can't be waited for: peek, and read what is available\r\n@@ -5471,17 +5482,25 @@ begin\n     if (fStdout = 0) and\r\n        (fStderr = 0) then\r\n     begin\r\n+      if fStdinPosition <> 0 then\r\n+        EndStdinContent;\r\n       SetFlag(fOutputEof);\r\n       if result = 0 then\r\n         result := -1;\r\n       exit;\r\n     end;\r\n+    wrote := (fStdinPosition <> 0) and PumpStdin;\r\n     if (result > 0) or\r\n        IsSet(fTerminated) or\r\n        (timeoutms = 0) or\r\n        ((endtix <> 0) and\r\n         (GetTickCount64 >= endtix)) then\r\n       exit;\r\n+    if wrote then\r\n+    begin\r\n+      ms := 1;\r\n+      continue;\r\n+    end;\r\n     if fWakeUpRead <> 0 then\r\n       WaitForSingleObject(fWakeUpRead, ms) // DoWakeUp\r\n     else\r\n@@ -5491,6 +5510,16 @@ begin\n   until false;\r\n end;\r\n \r\n+function TExternalProcess.DoWriteSome(p: pointer; len: integer): integer;\r\n+var\r\n+  n: cardinal;\r\n+begin\r\n+  if WriteFile(fStdin, p^, len, n, nil) then\r\n+    result := n\r\n+  else\r\n+    result := -1;\r\n+end;\r\n+\r\n function TExternalProcess.DoWrite(p: pointer; len: PtrInt): boolean;\r\n var\r\n   n: cardinal;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 401,
+          "deletions": 39,
+          "patch": "@@ -860,8 +860,10 @@   THttpProxyUrlSettings = class(TSynAutoCreateFields)\n     fMethods: TUriRouterMethods;\r\n     fCacheControlMaxAgeSec: integer;\r\n     fHttpKeepAlive, fHttpHeadCacheSec, fHttpDirectGetKB, fHttpLimitPerSecond: integer;\r\n-    fFastCgiTimeoutSec: integer;\r\n+    fFastCgiTimeoutSec, fCgiTimeoutSec, fCgiMaxProcesses: integer;\r\n     fFastCgiIndex: RawUtf8;\r\n+    fCgiInterpreter, fCgiExtensions: TFileName;\r\n+    fCgiMaxOutputKB: integer;\r\n     fMemCache: THttpProxyMem; // owned as TSynAutoCreateFields\r\n     fDiskCache: THttpProxyDisk;\r\n     fRejectCsv: RawUtf8;\r\n@@ -910,6 +912,10 @@   THttpProxyUrlSettings = class(TSynAutoCreateFields)\n     // within the folder of the application host set after the address\r\n     // - hpoFastCgiWsgi instead maps Url to WSGI SCRIPT_NAME, and the\r\n     // remaining request path to PATH_INFO (no SCRIPT_FILENAME is sent)\r\n+    // - a cgi:// source follows links and runs scripts as the HTTP server\r\n+    // operating system user from a trusted executable folder\r\n+    // - keep this folder and its parents writable only by trusted users\r\n+    // and keep documents and uploads outside the executable folder\r\n     property Source: RawUtf8\r\n       read fSource write fSource;\r\n     /// optional bandwidth limitation of Source http:// remote URIs download\r\n@@ -935,6 +941,28 @@   THttpProxyUrlSettings = class(TSynAutoCreateFields)\n     // disabled, unless THttpProxyServerMainSettings.FaviconFile is set\r\n     property FastCgiIndex: RawUtf8\r\n       read fFastCgiIndex write fFastCgiIndex;\r\n+    /// this executable receives the script file name as its only argument\r\n+    // - an empty value runs the script directly\r\n+    property CgiInterpreter: TFileName\r\n+      read fCgiInterpreter write fCgiInterpreter;\r\n+    /// optional comma-separated script extensions, e.g. 'py,cgi'\r\n+    // - an empty value accepts any extension and matching ignores case\r\n+    property CgiExtensions: TFileName\r\n+      read fCgiExtensions write fCgiExtensions;\r\n+    /// how many seconds a cgi:// script may run before being killed with a 504\r\n+    // - the default is 60 seconds and nonpositive values disable the timeout\r\n+    // - stdout EOF completes the response and terminates the process group\r\n+    // so scripts cannot continue background work after closing stdout\r\n+    property CgiTimeoutSec: integer\r\n+      read fCgiTimeoutSec write fCgiTimeoutSec;\r\n+    /// how many cgi:// scripts may run at once, before answering 503\r\n+    // - the default is 32 and replaces nonpositive values at startup\r\n+    property CgiMaxProcesses: integer\r\n+      read fCgiMaxProcesses write fCgiMaxProcesses;\r\n+    /// limit the buffered CGI response, including its headers, in KiB\r\n+    // - the default is 16384 and replaces nonpositive values at startup\r\n+    property CgiMaxOutputKB: integer\r\n+      read fCgiMaxOutputKB write fCgiMaxOutputKB;\r\n     /// how many seconds HEAD requests could be cached in memory\r\n     // - 0 would disable head caching\r\n     // - default is 60, i.e. cache HEAD response for 1 minute\r\n@@ -1067,6 +1095,7 @@   THttpProxyServerSettings = class(TSynAutoCreateFields)\n     fDiskCache: THttpProxyDisk;\r\n     fUrl: THttpProxyUrlSettingsObjArray;\r\n     fUrlSettingsClass: THttpProxyUrlSettingsClass;\r\n+    fCgiMaxProcesses: integer;\r\n     // return a new non-nil URL settings instance, owned once added\r\n     function CreateUrlSettings: THttpProxyUrlSettings; virtual;\r\n   public\r\n@@ -1087,6 +1116,12 @@   THttpProxyServerSettings = class(TSynAutoCreateFields)\n     // - set hpoFastCgiWsgi for Flask/WSGI (no script path is needed)\r\n     // - all methods are transmitted by default, not only GET and HEAD\r\n     function AddFastCgi(const fcgiuri: RawUtf8; const localuri: RawUtf8 = ''): THttpProxyUrlSettings;\r\n+    /// mount a trusted folder of CGI programs under the given URI\r\n+    // - programs run as the HTTP server operating system user and follow\r\n+    // symbolic links, so only trusted users may write the folder or its\r\n+    // parents and \n... [truncated, 23198 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 60,
+          "deletions": 0,
+          "patch": "@@ -216,6 +216,7 @@   TTestCoreBase = class(TSynTestCase)\n     /// test RunRedirect() function\r\n     procedure DoRunRedirect(Dummy: TObject);\r\n     /// test TExternalProcess class\r\n+    procedure CheckStdinContent;\r\n     procedure DoTExternalProcess(Sender: TObject);\r\n   published\r\n     /// test RecordCopy(), TRttiMap and TRttiFilter\r\n@@ -3860,6 +3861,63 @@ function TRunRedirectTest.OnOutput(const text: RawByteString; pid: cardinal): bo\n             (text <> '');\r\n end;\r\n \r\n+procedure TTestCoreBase.CheckStdinContent;\r\n+const\r\n+  {$ifdef OSWINDOWS}\r\n+  ECHO = 'cmd /d /c type mormot-stdin.tmp & findstr \"^\"';\r\n+  QUIT = 'cmd /c exit';\r\n+  SLEEP = 'ping -n 30 127.0.0.1';\r\n+  {$else}\r\n+  ECHO = 'cat mormot-stdin.tmp; cat';\r\n+  QUIT = 'true';\r\n+  SLEEP = 'sleep 30';\r\n+  {$endif OSWINDOWS}\r\n+var\r\n+  p: TExternalProcess;\r\n+  data: RawByteString;\r\n+  i: integer\n... [truncated, 1941 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 293,
+          "deletions": 0,
+          "patch": "\n... [truncated, 12161 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.os.posix",
+        "mormot.core.os.windows",
+        "mormot.net.proxy"
+      ],
+      "pr": 855,
+      "is_merge": true
+    },
+    {
+      "sha": "784bfb4df91ab5a9b5e4e065a277bc2cc3bf74de",
+      "short_sha": "784bfb4d",
+      "subject": "core: fixed another potential TSynQueue.Destroy race",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T14:09:51Z",
+      "url": "https://github.com/synopse/mORMot2/commit/784bfb4df91ab5a9b5e4e065a277bc2cc3bf74de",
+      "parents": [
+        "a66e8c61770b00bfc89c4b381f7f59c859fdce3f"
+      ],
+      "stats": {
+        "additions": 5,
+        "deletions": 4,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.threads.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 2,
+          "patch": "@@ -428,6 +428,7 @@   TSynQueue = class(TObjectStore)\n       const aWhenIdle: TThreadMethod): pointer;\r\n     /// ensure any pending or future WaitPop() returns immediately as false\r\n     // - can return on timeout with waiters still registered\r\n+    // - lock acquisition can extend this wait beyond aTimeoutMS\r\n     // - Destroy calls this method, then waits for all registered waiters to leave\r\n     // - once called, the whole TSynQueue instance is not usable any more,\r\n     // until you call WaitPopReset() to reactivate the queue\r\n@@ -2208,10 +2209,10 @@ class function TSynQueue.New<TEvent>(const aName: RawUtf8;\n destructor TSynQueue.Destroy;\r\n begin\r\n   WaitPopFinalize;\r\n-  // waiters takes fSafe, so zero also means the last unregister has unlocked\r\n+  // waiters takes fSafe, so zero means the last unregister has unlocked\r\n   while Waiters <> 0 do\r\n     SleepHiRes(1);\r\n-  fValues.Clear;\r\n+  Clear; // also take the write lock before freeing the queue storage\r\n   inherited Destroy;\r\n end;\r\n \r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18440\n+18441",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18440'\r\n+'2.4.18441'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.threads"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "a66e8c61770b00bfc89c4b381f7f59c859fdce3f",
+      "short_sha": "a66e8c61",
+      "subject": "core: fixed potential race in TSynQueue.Destroy",
+      "body": "- TSynQueue.Destroy now waits for registered waiters to leave before freeing the queue\n- it checks the count under fSafe, so observing zero also confirms the last waiter has released the lock",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T13:59:29Z",
+      "url": "https://github.com/synopse/mORMot2/commit/a66e8c61770b00bfc89c4b381f7f59c859fdce3f",
+      "parents": [
+        "8b0f2b510a7bd6a7b66af26573e9bc7738423492"
+      ],
+      "stats": {
+        "additions": 12,
+        "deletions": 6,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.threads.pas",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 4,
+          "patch": "@@ -404,6 +404,8 @@   TSynQueue = class(TObjectStore)\n     // - this method is thread-safe, since it will read-lock the instance\r\n     function PeekCompare(aAnother: pointer; aCompare: TDynArraySortCompare = nil): integer;\r\n     /// wait and extract one item from the queue, as FIFO (First-In-First-Out)\r\n+    // - an idle callback must return before Destroy can finish, so it must\r\n+    // not destroy this queue or wait for its destruction\r\n     // - returns true if aValue has been filled with a pending item within the\r\n     // specified aTimeoutMS time\r\n     // - returns false if nothing was pushed into the queue in time, or if\r\n@@ -425,7 +427,8 @@   TSynQueue = class(TObjectStore)\n     function WaitPeekLocked(aTimeoutMS: integer;\r\n       const aWhenIdle: TThreadMethod): pointer;\r\n     /// ensure any pending or future WaitPop() returns immediately as false\r\n-    // - is always called by Destroy destructor\r\n+    // - can return on timeout with waiters still registered\r\n+    // - Destroy calls this method, then waits for all registered waiters to leave\r\n     // - once called, the whole TSynQueue instance is not usable any more,\r\n     // until you call WaitPopReset() to reactivate the queue\r\n     // - could be also called e.g. from an UI OnClose event to avoid any lock\r\n@@ -2205,6 +2208,9 @@ class function TSynQueue.New<TEvent>(const aName: RawUtf8;\n destructor TSynQueue.Destroy;\r\n begin\r\n   WaitPopFinalize;\r\n+  // waiters takes fSafe, so zero also means the last unregister has unlocked\r\n+  while Waiters <> 0 do\r\n+    SleepHiRes(1);\r\n   fValues.Clear;\r\n   inherited Destroy;\r\n end;\r\n@@ -2649,9 +2655,9 @@ procedure TSynQueue.WaitPopFinalize(aTimeoutMS: integer);\n   starttix := mormot.core.os.GetTickCount64;\r\n   endtix := starttix + aTimeoutMS;\r\n   repeat\r\n-    SleepStep(starttix); // ensure WaitPos() is actually finished\r\n-  until (fWaitPopCounter = 0) or\r\n-        (mormot.core.os.GetTickCount64 > endtix);\r\n+    SleepStep(starttix);\r\n+  until (mormot.core.os.GetTickCount64 > endtix) or\r\n+        (Waiters = 0);\r\n end;\r\n \r\n function TSynQueue.WaitPopReset: boolean;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18439\n+18440",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18439'\r\n+'2.4.18440'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.threads"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "8b0f2b510a7bd6a7b66af26573e9bc7738423492",
+      "short_sha": "8b0f2b51",
+      "subject": "net: fixed async server shutdown race condition",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T13:56:56Z",
+      "url": "https://github.com/synopse/mORMot2/commit/8b0f2b510a7bd6a7b66af26573e9bc7738423492",
+      "parents": [
+        "2c679f2adc4a80dacad224f234f7a59acf965e9b"
+      ],
+      "stats": {
+        "additions": 5,
+        "deletions": 3,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18438\n+18439",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18438'\r\n+'2.4.18439'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 1,
+          "patch": "@@ -3761,7 +3761,9 @@ procedure TAsyncConnectionsThread.DoExecute;\n               begin\r\n                 include(fWakeUp, wuPossible); // set before WaitForEver\r\n                 read.fPendingSafe.UnLock;\r\n-                fEvent.WaitForEver;\r\n+                // ResetEvent may have cleared the shutdown signal\r\n+                if not Terminated then\r\n+                  fEvent.WaitForEver;\r\n               end\r\n               else\r\n                 read.fPendingSafe.UnLock;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "critical"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.async"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "2c679f2adc4a80dacad224f234f7a59acf965e9b",
+      "short_sha": "2c679f2a",
+      "subject": "core: use 32-bit CAS for TExternalProcessFlag set",
+      "body": "- followup of #867",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T13:50:22Z",
+      "url": "https://github.com/synopse/mORMot2/commit/2c679f2adc4a80dacad224f234f7a59acf965e9b",
+      "parents": [
+        "563a4f8e8a88bb4ecded16cc18898f6f72019616"
+      ],
+      "stats": {
+        "additions": 13,
+        "deletions": 17,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 14,
+          "patch": "@@ -6605,14 +6605,14 @@ function RunCommandWin(const cmd: TFileName; waitfor: boolean;\n   // thread, but still uses RunCommandWin() on Windows\r\n   TExternalProcess = class(TSynPersistent)\r\n   protected\r\n-    fSafe: TLightLock;                // protect fState/fExitCode/fInternalFlags\r\n+    fSafe: TLightLock;                // protect fState/fExitCode\r\n     fOutputSafe: TLightLock;          // protect fOutput/fError\r\n-    fState: TExternalProcessState;               // 8-bit\r\n-    fInternalFlags: set of TExternalProcessFlag; // 8-bit\r\n-    fOptions: TRunOptions;                       // 16-bit\r\n+    fState: TExternalProcessState;    // 8-bit\r\n+    fOptions: TRunOptions;            // 16-bit\r\n     fThreadDone: integer;             // set by the background thread when done\r\n     fPid: cardinal;\r\n     fExitCode: integer;\r\n+    fInternalFlags: cardinal;         // 32-bit atomic bitmask\r\n     // POSIX descriptors are signed, but THandle is unsigned on Delphi POSIX\r\n     {$ifdef OSWINDOWS}\r\n     fStdin, fStdout, fStderr, fWakeUpRead, fWakeUpWrite, fProcess, fJob: THandle;\r\n@@ -6624,6 +6624,7 @@   TExternalProcess = class(TSynPersistent)\n     fStdinSafe: TOSLightLock;         // Write() may block: use an OS lock\r\n     procedure SetFlag(f: TExternalProcessFlag; v: boolean = true);\r\n     function IsSet(f: TExternalProcessFlag): boolean;\r\n+      {$ifdef HASINLINE} inline; {$endif}\r\n     // OS-specific methods\r\n     function DoStart(const cmd: TRunArg; const args: array of TRunArg;\r\n       const env: TRunArg; const wrkdir: TFileName; options: TRunOptions;\r\n@@ -13887,23 +13888,18 @@ function Deadline(waitms: cardinal): Int64;\n \r\n procedure TExternalProcess.SetFlag(f: TExternalProcessFlag; v: boolean);\r\n var\r\n-  flags: set of TExternalProcessFlag;\r\n+  mask: cardinal;\r\n begin\r\n-  fSafe.Lock;\r\n-  flags := fInternalFlags; // keep FPC bit operations off adjacent fields\r\n+  mask := cardinal(1) shl ord(f);\r\n   if v then\r\n-    include(flags, f)\r\n+    LockedSet32(fInternalFlags, mask, 0)\r\n   else\r\n-    exclude(flags, f);\r\n-  fInternalFlags := flags;\r\n-  fSafe.UnLock;\r\n+    LockedSet32(fInternalFlags, 0, mask);\r\n end;\r\n \r\n function TExternalProcess.IsSet(f: TExternalProcessFlag): boolean;\r\n begin\r\n-  fSafe.Lock;\r\n-  result := f in fInternalFlags;\r\n-  fSafe.UnLock;\r\n+  result := LockedHas32(fInternalFlags, cardinal(1) shl ord(f));\r\n end;\r\n \r\n constructor TExternalProcess.Create;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.posix.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -6062,7 +6062,7 @@ begin\n       if r <> 0 then\r\n       begin\r\n         if r > 0 then\r\n-          include(fInternalFlags, fZombie); // direct set within fSafe.Lock\r\n+          SetFlag(fZombie);\r\n         fState := epsExited; // r < 0 e.g. ECHILD if SIGCHLD = SIG_IGN\r\n       end;\r\n     end\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18437\n+18438",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18437'\r\n+'2.4.18438'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.os.posix"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "563a4f8e8a88bb4ecded16cc18898f6f72019616",
+      "short_sha": "563a4f8e",
+      "subject": "rest: fix FillInput bounds checking and parameter limit enforcement",
+      "body": "- prevent out-of-bounds writes when decoding URI and web form parameters\n- enforce MAX_INPUT independently of dynamic array growth",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-05T13:41:19Z",
+      "url": "https://github.com/synopse/mORMot2/commit/563a4f8e8a88bb4ecded16cc18898f6f72019616",
+      "parents": [
+        "132022e2507159a9f024581d022e055e1e373256"
+      ],
+      "stats": {
+        "additions": 8,
+        "deletions": 8,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18434\n+18437",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18434'\r\n+'2.4.18437'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.server.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 6,
+          "patch": "@@ -4293,13 +4293,13 @@ procedure TRestServerUriContext.FillInput(const LogInputIdent: RawUtf8);\n     else\r\n     begin\r\n       // regular name=value pair, to be decoded into Input[]\r\n-      if n >= max then\r\n+      if n >= MAX_INPUT * 2 then\r\n+        EParsingException.RaiseUtf8(\r\n+          'Security Policy: Accept up to % parameters for %.FillInput',\r\n+          [MAX_INPUT, self]);\r\n+      if n + 1 >= max then\r\n       begin\r\n-        if n >= MAX_INPUT * 2 then\r\n-          EParsingException.RaiseUtf8(\r\n-            'Security Policy: Accept up to % parameters for %.FillInput',\r\n-            [MAX_INPUT, self]);\r\n-        inc(max, NextGrow(max));\r\n+        max := NextGrow(max);\r\n         SetLength(fInput, max);\r\n       end;\r\n       P := UrlDecodeNextNameValue(P, fInput[n], fInput[n + 1]);\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "REST"
+      ],
+      "units": [
+        "mormot.rest.server"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "132022e2507159a9f024581d022e055e1e373256",
+      "short_sha": "132022e2",
+      "subject": "Merge pull request #867 from zen010101/core-extprocess-setflag",
+      "body": "core: fixed TExternalProcess.Destroy endless wait on FPC x86_64",
+      "author": "ab",
+      "date": "2026-12-05T13:01:15Z",
+      "url": "https://github.com/synopse/mORMot2/commit/132022e2507159a9f024581d022e055e1e373256",
+      "parents": [
+        "c577a252e029c3a9c49c862b32f713a3287bb348",
+        "3733320c6ba19246a46807de77b7233488669447"
+      ],
+      "stats": {
+        "additions": 6,
+        "deletions": 2,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 2,
+          "patch": "@@ -13886,12 +13886,16 @@ function Deadline(waitms: cardinal): Int64;\n end;\r\n \r\n procedure TExternalProcess.SetFlag(f: TExternalProcessFlag; v: boolean);\r\n+var\r\n+  flags: set of TExternalProcessFlag;\r\n begin\r\n   fSafe.Lock;\r\n+  flags := fInternalFlags; // keep FPC bit operations off adjacent fields\r\n   if v then\r\n-    include(fInternalFlags, f)\r\n+    include(flags, f)\r\n   else\r\n-    exclude(fInternalFlags, f);\r\n+    exclude(flags, f);\r\n+  fInternalFlags := flags;\r\n   fSafe.UnLock;\r\n end;\r\n \r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.os"
+      ],
+      "pr": 867,
+      "is_merge": true
+    },
+    {
+      "sha": "3733320c6ba19246a46807de77b7233488669447",
+      "short_sha": "3733320c",
+      "subject": "core: fixed TExternalProcess.Destroy endless wait on FPC x86_64",
+      "body": "FPC emitted unlocked 32-bit BTS and BTR on the one-byte flags field.\nThose writes covered the low byte of fThreadDone and could overwrite the worker's concurrent increment with zero.\nUpdate a local flags set and store one byte so Destroy observes thread completion.",
+      "author": "zen010101",
+      "date": "2026-12-05T04:37:17Z",
+      "url": "https://github.com/synopse/mORMot2/commit/3733320c6ba19246a46807de77b7233488669447",
+      "parents": [
+        "c577a252e029c3a9c49c862b32f713a3287bb348"
+      ],
+      "stats": {
+        "additions": 6,
+        "deletions": 2,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 2,
+          "patch": "@@ -13886,12 +13886,16 @@ function Deadline(waitms: cardinal): Int64;\n end;\r\n \r\n procedure TExternalProcess.SetFlag(f: TExternalProcessFlag; v: boolean);\r\n+var\r\n+  flags: set of TExternalProcessFlag;\r\n begin\r\n   fSafe.Lock;\r\n+  flags := fInternalFlags; // keep FPC bit operations off adjacent fields\r\n   if v then\r\n-    include(fInternalFlags, f)\r\n+    include(flags, f)\r\n   else\r\n-    exclude(fInternalFlags, f);\r\n+    exclude(flags, f);\r\n+  fInternalFlags := flags;\r\n   fSafe.UnLock;\r\n end;\r\n \r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.os"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "8a8a97d0b794401f79d03a9987ea0d10de3ed0a7",
+      "short_sha": "8a8a97d0",
+      "subject": "net: plain CGI execution in THttpProxyServer - see #388",
+      "body": "Mount trusted CGI programs and share request variables and response parsing with FastCGI.\nHandle stdin, stdout, deadlines and asynchronous replies in the process thread.\nLimit concurrent processes per route and per server, and bound the buffered response.\nCheck script extensions and executability before starting a process.\nCancel process groups before releasing the HTTP server.\nTest full-duplex requests, concurrency limits, inherited pipes and shutdown.",
+      "author": "zen010101",
+      "date": "2026-12-05T03:25:24Z",
+      "url": "https://github.com/synopse/mORMot2/commit/8a8a97d0b794401f79d03a9987ea0d10de3ed0a7",
+      "parents": [
+        "1ef58dd6aba4cfd47831051614351bb0fab890f1"
+      ],
+      "stats": {
+        "additions": 694,
+        "deletions": 39,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 401,
+          "deletions": 39,
+          "patch": "@@ -860,8 +860,10 @@   THttpProxyUrlSettings = class(TSynAutoCreateFields)\n     fMethods: TUriRouterMethods;\r\n     fCacheControlMaxAgeSec: integer;\r\n     fHttpKeepAlive, fHttpHeadCacheSec, fHttpDirectGetKB, fHttpLimitPerSecond: integer;\r\n-    fFastCgiTimeoutSec: integer;\r\n+    fFastCgiTimeoutSec, fCgiTimeoutSec, fCgiMaxProcesses: integer;\r\n     fFastCgiIndex: RawUtf8;\r\n+    fCgiInterpreter, fCgiExtensions: TFileName;\r\n+    fCgiMaxOutputKB: integer;\r\n     fMemCache: THttpProxyMem; // owned as TSynAutoCreateFields\r\n     fDiskCache: THttpProxyDisk;\r\n     fRejectCsv: RawUtf8;\r\n@@ -910,6 +912,10 @@   THttpProxyUrlSettings = class(TSynAutoCreateFields)\n     // within the folder of the application host set after the address\r\n     // - hpoFastCgiWsgi instead maps Url to WSGI SCRIPT_NAME, and the\r\n     // remaining request path to PATH_INFO (no SCRIPT_FILENAME is sent)\r\n+    // - a cgi:// source follows links and runs scripts as the HTTP server\r\n+    // operating system user from a trusted executable folder\r\n+    // - keep this folder and its parents writable only by trusted users\r\n+    // and keep documents and uploads outside the executable folder\r\n     property Source: RawUtf8\r\n       read fSource write fSource;\r\n     /// optional bandwidth limitation of Source http:// remote URIs download\r\n@@ -935,6 +941,28 @@   THttpProxyUrlSettings = class(TSynAutoCreateFields)\n     // disabled, unless THttpProxyServerMainSettings.FaviconFile is set\r\n     property FastCgiIndex: RawUtf8\r\n       read fFastCgiIndex write fFastCgiIndex;\r\n+    /// this executable receives the script file name as its only argument\r\n+    // - an empty value runs the script directly\r\n+    property CgiInterpreter: TFileName\r\n+      read fCgiInterpreter write fCgiInterpreter;\r\n+    /// optional comma-separated script extensions, e.g. 'py,cgi'\r\n+    // - an empty value accepts any extension and matching ignores case\r\n+    property CgiExtensions: TFileName\r\n+      read fCgiExtensions write fCgiExtensions;\r\n+    /// how many seconds a cgi:// script may run before being killed with a 504\r\n+    // - the default is 60 seconds and nonpositive values disable the timeout\r\n+    // - stdout EOF completes the response and terminates the process group\r\n+    // so scripts cannot continue background work after closing stdout\r\n+    property CgiTimeoutSec: integer\r\n+      read fCgiTimeoutSec write fCgiTimeoutSec;\r\n+    /// how many cgi:// scripts may run at once, before answering 503\r\n+    // - the default is 32 and replaces nonpositive values at startup\r\n+    property CgiMaxProcesses: integer\r\n+      read fCgiMaxProcesses write fCgiMaxProcesses;\r\n+    /// limit the buffered CGI response, including its headers, in KiB\r\n+    // - the default is 16384 and replaces nonpositive values at startup\r\n+    property CgiMaxOutputKB: integer\r\n+      read fCgiMaxOutputKB write fCgiMaxOutputKB;\r\n     /// how many seconds HEAD requests could be cached in memory\r\n     // - 0 would disable head caching\r\n     // - default is 60, i.e. cache HEAD response for 1 minute\r\n@@ -1067,6 +1095,7 @@   THttpProxyServerSettings = class(TSynAutoCreateFields)\n     fDiskCache: THttpProxyDisk;\r\n     fUrl: THttpProxyUrlSettingsObjArray;\r\n     fUrlSettingsClass: THttpProxyUrlSettingsClass;\r\n+    fCgiMaxProcesses: integer;\r\n     // return a new non-nil URL settings instance, owned once added\r\n     function CreateUrlSettings: THttpProxyUrlSettings; virtual;\r\n   public\r\n@@ -1087,6 +1116,12 @@   THttpProxyServerSettings = class(TSynAutoCreateFields)\n     // - set hpoFastCgiWsgi for Flask/WSGI (no script path is needed)\r\n     // - all methods are transmitted by default, not only GET and HEAD\r\n     function AddFastCgi(const fcgiuri: RawUtf8; const localuri: RawUtf8 = ''): THttpProxyUrlSettings;\r\n+    /// mount a trusted folder of CGI programs under the given URI\r\n+    // - programs run as the HTTP server operating system user and follow\r\n+    // symbolic links, so only trusted users may write the folder or its\r\n+    // parents and \n... [truncated, 23198 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 293,
+          "deletions": 0,
+          "patch": "@@ -289,6 +289,8 @@   TNetworkProtocols = class(TSynTestCase)\n     {$endif USEWININET}\r\n     /// asynchronously start slow tests in background threads on /multithread\r\n     procedure SlowTests;\r\n+    /// exercise plain CGI requests and restart the proxy with a script running\r\n+    procedure HttpCgi;\r\n     /// Engine.IO and Socket.IO regression tests\r\n     procedure _SocketIO;\r\n     /// validate DNS and LDAP clients (and NTP/SNTP)\r\n@@ -324,6 +326,13 @@   TNetworkProtocols = class(TSynTestCase)\n implementation\r\n \r\n uses\r\n+  {$ifdef OSPOSIX}\r\n+  {$ifdef FPC}\r\n+  baseunix,\r\n+  {$else}\r\n+  mormot.core.os.delphi,\r\n+  {$endif FPC}\r\n+  {$endif OSPOSIX}\r\n   mormot.core.mvc;\r\n \r\n var\r\n@@ -13431,6 +13440,290 @@ procedure TNetworkProtocols.DoHttpFastCgi(Sender: TObject);\n   end;\r\n end;\r\n \r\n+procedure TNetworkProtocols.HttpCgi;\r\n+const\r\n+  PORT = '18879';\r\n+  POSIX_PYTHON = '/usr/bin/python3';\r\n+  APP = '/cgi/test.py';\r\n+  SCRIPT =\r\n+    '#!' + POSIX_PYTHON + #10 +\r\n+    'import hashlib, os, subprocess, sys, time'#10 +\r\n+    'if len(sys.argv) == 2:'#10 +\r\n+    '    parent = int(sys.argv[1])'#10 +\r\n+    '    if os.name == \"nt\":'#10 +\r\n+    '        import ctypes as c'#10 +\r\n+    '        k = c.windll.kernel32'#10 +\r\n+    '        k.OpenJobObjectW.restype = c.c_void_p'#10 +\r\n+    '        job = c.c_void_p(k.OpenJobObjectW(4, 0, \"AutoCloseChild%d\" % parent))'#10 +\r\n+    '        member = c.c_int()'#10 +\r\n+    '        assert job and k.IsProcessInJob(c.c_void_p(-1), job, c.byref(member))'#10 +\r\n+    '        k.CloseHandle(job)'#10 +\r\n+    '        assert member.value'#10 +\r\n+    '    else:'#10 +\r\n+    '        assert os.getpgrp() == parent'#10 +\r\n+    '    with open(\"child\", \"w\") as f: f.write(str(os.getpid()))'#10 +\r\n+    '    time.sleep(30)'#10 +\r\n+    '    sys.exit()'#10 +\r\n+    'env = os.environ'#10 +\r\n+    'mode = env.get(\"PATH_INFO\", \"\")'#10 +\r\n+    'out = sys.stdout.buffer'#10 +\r\n+    'if mode == \"/body\":'#10 +\r\n+    '    out.write(b\"Content-Type: application/octet-stream\\n\\n\")'#10 +\r\n+    '    out.write(sys.stdin.buffer.read())'#10 +\r\n+    'elif mode == \"/status\":'#10 +\r\n+    '    sys.stderr.write(\"CGI test diagnostic\\n\")'#10 +\r\n+    '    out.write(b\"Status: 201 Created\\nContent-Type: text/plain\\n\\nok\")'#10 +\r\n+    '    sys.exit(3)'#10 +\r\n+    'elif mode == \"/redirect\":'#10 +\r\n+    '    out.write(b\"Location: https://example.org/next\\n\\n\")'#10 +\r\n+    'elif mode == \"/bad\":'#10 +\r\n+    '    out.write(b\"invalid response\")'#10 +\r\n+    'elif mode == \"/duplex\":'#10 +\r\n+    '    out.write(b\"Content-Type: text/plain\\n\\n\" + b\"x\" * 1048576)'#10 +\r\n+    '    out.flush()'#10 +\r\n+    '    out.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest().encode())'#10 +\r\n+    'elif mode in (\"/flood\", \"/closed\", \"/tree\"):'#10 +\r\n+    '    with open(\"leader\", \"w\") as f: f.write(str(os.getpid()))'#10 +\r\n+    '    if mode == \"/tree\":'#10 +\r\n+    '        subprocess.Popen([sys.executable, __file__, str(os.getpid())],'#10 +\r\n+    '                         stdout=out)'#10 +\r\n+    '        sys.exit()'#10 +\r\n+    '    out.write(b\"Content-Type: text/plain\\n\\nok\")'#10 +\r\n+    '    out.flush()'#10 +\r\n+    '    if mode == \"/closed\": os.close(1)'#10 +\r\n+    '    else:'#10 +\r\n+    '        for i in range(256): out.write(b\"x\" * 8192)'#10 +\r\n+    '    time.sleep(30)'#10 +\r\n+    'elif mode == \"/slow\":'#10 +\r\n+    '    with open(\"started\", \"ab\") as f: f.write(b\"x\")'#10 +\r\n+    '    time.sleep(30)'#10 +\r\n+    'else:'#10 +\r\n+    '    out.write(b\"Content-Type: text/plain\\r\\nX-App: one\\r\\n\\r\\n\")'#10 +\r\n+    '    keys = (\"GATEWAY_INTERFACE\", \"REQUEST_METHOD\", \"SCRIPT_NAME\",'#10 +\r\n+    '            \"PATH_INFO\", \"QUERY_STRING\", \"SERVER_PORT\", \"HTTP_X_TEST\",'#10 +\r\n+    '            \"CONTENT_LENGTH\", \"CONTENT_TYPE\", \"HTTP_PROXY\")'#10 +\r\n+    '    vals = [env.get(k, \"\") for k in keys]'#10 +\r\n+    '    vals.append(str(os.path.samefile(env[\"SCRIPT_FILENAME\"], __file__)))'#10 +\r\n+    '    vals.append(str(os.path.samefile(\".\", os.path.dirname(__file__))))'#10 +\r\n+    '    out.write(\"\n... [truncated, 8161 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "pr": 388,
+      "is_merge": false
+    },
+    {
+      "sha": "1ef58dd6aba4cfd47831051614351bb0fab890f1",
+      "short_sha": "1ef58dd6",
+      "subject": "core: TExternalProcess can send its stdin content from its background thread",
+      "body": "Interleave nonblocking stdin writes with stdout and stderr reads on both platforms.\nClose the input pipe after the last byte or when the child stops accepting input.\nTest a full-duplex transfer, early process exit and cancellation with a full pipe.",
+      "author": "zen010101",
+      "date": "2026-12-05T03:25:17Z",
+      "url": "https://github.com/synopse/mORMot2/commit/1ef58dd6aba4cfd47831051614351bb0fab890f1",
+      "parents": [
+        "c577a252e029c3a9c49c862b32f713a3287bb348"
+      ],
+      "stats": {
+        "additions": 157,
+        "deletions": 6,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 41,
+          "deletions": 0,
+          "patch": "@@ -6621,6 +6621,8 @@   TExternalProcess = class(TSynPersistent)\n     {$endif OSWINDOWS}\r\n     fOnOutput, fOnError: TOnRedirect;\r\n     fOutput, fError: RawUtf8;\r\n+    fStdinContent: RawByteString;\r\n+    fStdinPosition: PtrInt; // one-based while the pump owns stdin\r\n     fStdinSafe: TOSLightLock;         // Write() may block: use an OS lock\r\n     procedure SetFlag(f: TExternalProcessFlag; v: boolean = true);\r\n     function IsSet(f: TExternalProcessFlag): boolean;\r\n@@ -6635,7 +6637,11 @@   TExternalProcess = class(TSynPersistent)\n     procedure DoCloseStdin;\r\n     procedure DoClose;\r\n     procedure DoWakeUp;\r\n+    function DoWriteSome(p: pointer; len: integer): integer;\r\n     // cross-platform methods\r\n+    procedure SetStdinContent(const data: RawByteString);\r\n+    procedure EndStdinContent;\r\n+    function PumpStdin: boolean;\r\n     function StartThread: boolean;\r\n     procedure DoOutput(p: pointer; len: PtrInt; iserror: boolean);\r\n     function WaitExit(endtix: Int64): boolean;\r\n@@ -6721,6 +6727,13 @@   TExternalProcess = class(TSynPersistent)\n     /// the options used by Start()\r\n     property Options: TRunOptions\r\n       read fOptions;\r\n+    /// optional input to send while reading the process output\r\n+    // - set before Start() with roStdinPipe, even for empty input, to close\r\n+    // stdin after the last byte or when the output reaches EOF\r\n+    // - the pump owns stdin until then: do not call Write(),\r\n+    // WriteAndCloseStdin() or CloseStdin() with this property\r\n+    property StdinContent: RawByteString\r\n+      read fStdinContent write SetStdinContent;\r\n     /// optional callback receiving the stdout content\r\n     // - should be set before Start(), and is called from the background thread\r\n     // - the content is not appended to the ReadAvailable buffer, and the\r\n@@ -13972,6 +13985,34 @@ function TExternalProcess.Start(const args: array of TRunArg;\n             StartThread;\r\n end;\r\n \r\n+procedure TExternalProcess.SetStdinContent(const data: RawByteString);\r\n+begin\r\n+  fStdinContent := data;\r\n+  fStdinPosition := 1;\r\n+end;\r\n+\r\n+procedure TExternalProcess.EndStdinContent;\r\n+begin\r\n+  DoCloseStdin;\r\n+  fStdinContent := '';\r\n+  fStdinPosition := 0;\r\n+end;\r\n+\r\n+function TExternalProcess.PumpStdin: boolean;\r\n+var\r\n+  n: PtrInt;\r\n+begin\r\n+  n := length(fStdinContent) - fStdinPosition + 1;\r\n+  if n > 0 then\r\n+    n := DoWriteSome(@fStdinContent[fStdinPosition], MinPtrInt(n, 4096));\r\n+  result := n > 0;\r\n+  if result then\r\n+    inc(fStdinPosition, n);\r\n+  if (n < 0) or\r\n+     (fStdinPosition > length(fStdinContent)) then\r\n+    EndStdinContent;\r\n+end;\r\n+\r\n procedure TExternalProcess.Pump;\r\n begin\r\n   while not IsSet(fTerminated) and\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.posix.inc",
+          "status": "modified",
+          "additions": 25,
+          "deletions": 4,
+          "patch": "@@ -5628,6 +5628,10 @@ const\n   // same values on Linux, BSD and MacOS - not defined by the RTL on Linux\r\n   FCNTL_DUPFD   = 0;\r\n   FCNTL_CLOEXEC = 1;\r\n+  {$ifdef DELPHIPOSIX}\r\n+  F_SETFL = 4;\r\n+  POLLOUT = 4;\r\n+  {$endif DELPHIPOSIX}\r\n \r\n procedure CloseValid(var fd: cint);\r\n begin\r\n@@ -5908,6 +5912,9 @@ begin\n       (nul < 0)) or\r\n      ((roStderrPipe in options) and\r\n       not NewPipe(errp)) or\r\n+     ((fStdinPosition <> 0) and\r\n+      ((inp[1] < 0) or\r\n+       (fpfcntl(inp[1], F_SETFL, O_NONBLOCK) < 0))) or\r\n      not NewPipe(rep) or\r\n      (withthread and\r\n       not NewPipe(wake)) then\r\n@@ -6109,16 +6116,16 @@ end;\n \r\n function TExternalProcess.DoPump(timeoutms: integer): integer;\r\n var\r\n-  p: array[0 .. 2] of TPollFD;\r\n+  p: array[0 .. 3] of TPollFD;\r\n   n, i: PtrInt;\r\n   r: ssize_t;\r\n   fd: cint;\r\n   buf: TBuffer64K;\r\n \r\n-  procedure Add(h: cint);\r\n+  procedure Add(h: cint; events: integer = POLLIN or POLLPRI);\r\n   begin\r\n     p[n].fd := h;\r\n-    p[n].events := POLLIN or POLLPRI;\r\n+    p[n].events := events;\r\n     p[n].revents := 0;\r\n     inc(n);\r\n   end;\r\n@@ -6136,14 +6143,18 @@ begin\n   end;\r\n   if fWakeUpRead >= 0 then\r\n     Add(fWakeUpRead);\r\n+  if fStdinPosition <> 0 then\r\n+    Add(fStdin, POLLOUT);\r\n   result := 0;\r\n   if FpPoll(@p, n, timeoutms) <= 0 then\r\n     exit; // timeout or EINTR\r\n   for i := 0 to n - 1 do\r\n     if p[i].revents <> 0 then\r\n     begin\r\n       fd := p[i].fd;\r\n-      if fd = fWakeUpRead then\r\n+      if (fStdinPosition <> 0) and (fd = fStdin) then\r\n+        PumpStdin\r\n+      else if fd = fWakeUpRead then\r\n         fpread(fd, @buf, 16) // from DoWakeUp: the caller checks fTerminated\r\n       else\r\n       begin\r\n@@ -6167,12 +6178,22 @@ begin\n   if (fStdout < 0) and\r\n      (fStderr < 0) then\r\n   begin\r\n+    if fStdinPosition <> 0 then\r\n+      EndStdinContent;\r\n     SetFlag(fOutputEof);\r\n     if result = 0 then\r\n       result := -1;\r\n   end;\r\n end;\r\n \r\n+function TExternalProcess.DoWriteSome(p: pointer; len: integer): integer;\r\n+begin\r\n+  result := fpwrite(fStdin, p, len);\r\n+  if (result < 0) and\r\n+     (fpgeterrno in [ESysEAGAIN, ESysEINTR]) then\r\n+    result := 0;\r\n+end;\r\n+\r\n function TExternalProcess.DoWrite(p: pointer; len: PtrInt): boolean;\r\n var\r\n   w: ssize_t;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.windows.inc",
+          "status": "modified",
+          "additions": 31,
+          "deletions": 2,
+          "patch": "@@ -5253,7 +5253,13 @@ begin\n   if not CreatePipe(outr, outw, nil, 0) then\r\n     exit;\r\n   if roStdinPipe in options then\r\n-    CreatePipe(inr, inw, nil, 0)\r\n+  begin\r\n+    if fStdinPosition <> 0 then\r\n+      n := 65536 // allow several nonblocking 4 KiB writes per poll\r\n+    else\r\n+      n := 0;\r\n+    CreatePipe(inr, inw, nil, n);\r\n+  end\r\n   else if roStdinNull in options then\r\n     inr := CreateFileW('NUL', GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_WRITE,\r\n       nil, OPEN_EXISTING, 0, 0)\r\n@@ -5267,7 +5273,11 @@ begin\n     errw := outw\r\n   else\r\n     errw := DuplicateStdHandle(STD_ERROR_HANDLE);\r\n-  if ((roStdinPipe in options) and\r\n+  flags := PIPE_NOWAIT;\r\n+  if ((fStdinPosition <> 0) and\r\n+      ((inw = 0) or\r\n+       not SetNamedPipeHandleState(inw, flags, nil, nil))) or\r\n+     ((roStdinPipe in options) and\r\n       (inw = 0)) or\r\n      ((roStderrPipe in options) and\r\n       (errr = 0)) then\r\n@@ -5430,6 +5440,7 @@ function TExternalProcess.DoPump(timeoutms: integer): integer;\n var\r\n   endtix: Int64;\r\n   ms: cardinal;\r\n+  wrote: boolean;\r\n   buf: TBuffer64K;\r\n \r\n   // anonymous pipes can't be waited for: peek, and read what is available\r\n@@ -5471,17 +5482,25 @@ begin\n     if (fStdout = 0) and\r\n        (fStderr = 0) then\r\n     begin\r\n+      if fStdinPosition <> 0 then\r\n+        EndStdinContent;\r\n       SetFlag(fOutputEof);\r\n       if result = 0 then\r\n         result := -1;\r\n       exit;\r\n     end;\r\n+    wrote := (fStdinPosition <> 0) and PumpStdin;\r\n     if (result > 0) or\r\n        IsSet(fTerminated) or\r\n        (timeoutms = 0) or\r\n        ((endtix <> 0) and\r\n         (GetTickCount64 >= endtix)) then\r\n       exit;\r\n+    if wrote then\r\n+    begin\r\n+      ms := 1;\r\n+      continue;\r\n+    end;\r\n     if fWakeUpRead <> 0 then\r\n       WaitForSingleObject(fWakeUpRead, ms) // DoWakeUp\r\n     else\r\n@@ -5491,6 +5510,16 @@ begin\n   until false;\r\n end;\r\n \r\n+function TExternalProcess.DoWriteSome(p: pointer; len: integer): integer;\r\n+var\r\n+  n: cardinal;\r\n+begin\r\n+  if WriteFile(fStdin, p^, len, n, nil) then\r\n+    result := n\r\n+  else\r\n+    result := -1;\r\n+end;\r\n+\r\n function TExternalProcess.DoWrite(p: pointer; len: PtrInt): boolean;\r\n var\r\n   n: cardinal;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 60,
+          "deletions": 0,
+          "patch": "@@ -216,6 +216,7 @@   TTestCoreBase = class(TSynTestCase)\n     /// test RunRedirect() function\r\n     procedure DoRunRedirect(Dummy: TObject);\r\n     /// test TExternalProcess class\r\n+    procedure CheckStdinContent;\r\n     procedure DoTExternalProcess(Sender: TObject);\r\n   published\r\n     /// test RecordCopy(), TRttiMap and TRttiFilter\r\n@@ -3860,6 +3861,63 @@ function TRunRedirectTest.OnOutput(const text: RawByteString; pid: cardinal): bo\n             (text <> '');\r\n end;\r\n \r\n+procedure TTestCoreBase.CheckStdinContent;\r\n+const\r\n+  {$ifdef OSWINDOWS}\r\n+  ECHO = 'cmd /d /c type mormot-stdin.tmp & findstr \"^\"';\r\n+  QUIT = 'cmd /c exit';\r\n+  SLEEP = 'ping -n 30 127.0.0.1';\r\n+  {$else}\r\n+  ECHO = 'cat mormot-stdin.tmp; cat';\r\n+  QUIT = 'true';\r\n+  SLEEP = 'sleep 30';\r\n+  {$endif OSWINDOWS}\r\n+var\r\n+  p: TExternalProcess;\r\n+  data: RawByteString;\r\n+  i: integer;\r\n+  tix: Int64;\r\n+begin\r\n+  SetLength(data, 1 shl 18); // above any pipe capacity\r\n+  for i := 0 to length(data) - 1 do\r\n+    case i and 63 of\r\n+      62: data[i + 1] := #13;\r\n+      63: data[i + 1] := #10;\r\n+    else\r\n+      data[i + 1] := AnsiChar(65 + i mod 26);\r\n+    end;\r\n+  FileFromString(data, WorkDir + 'mormot-stdin.tmp');\r\n+  p := TExternalProcess.Create;\r\n+  try\r\n+    p.StdinContent := data;\r\n+    Check(p.Start(ECHO, '', WorkDir, RUN_PROCESS + [roStdinPipe]), 'duplex');\r\n+    CheckEqual(p.WaitFor(15000), 0, 'write before read');\r\n+    Check(p.ReadAvailable = data + data, 'complete output and echoed input');\r\n+  finally\r\n+    p.Free;\r\n+    DeleteFile(WorkDir + 'mormot-stdin.tmp');\r\n+  end;\r\n+  p := TExternalProcess.Create;\r\n+  try\r\n+    p.StdinContent := data;\r\n+    Check(p.Start(QUIT, '', '', RUN_PROCESS + [roStdinPipe]), 'unread input');\r\n+    CheckEqual(p.WaitFor(5000), 0, 'closed input');\r\n+  finally\r\n+    p.Free;\r\n+  end;\r\n+  tix := GetTickCount64;\r\n+  p := TExternalProcess.Create;\r\n+  try\r\n+    p.StdinContent := data;\r\n+    Check(p.Start(SLEEP, '', '', RUN_PROCESS + [roStdinPipe]), 'idle reader');\r\n+    SleepHiRes(50); // allow the stdin pipe to fill\r\n+    p.Terminate(0);\r\n+  finally\r\n+    p.Free;\r\n+  end;\r\n+  Check(GetTickCount64 - tix < 5000, 'cancel with pending input');\r\n+end;\r\n+\r\n {$ifdef OSPOSIX}\r\n \r\n {$ifdef FPC} // sigaction_t handler field name depends on the Delphi platform\r\n@@ -4095,6 +4153,7 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n   files, i: integer;\r\n   ndx: PtrInt;\r\n begin\r\n+  CheckStdinContent;\r\n   // basic execution with stdout and exit code\r\n   p := TExternalProcess.Create;\r\n   try\r\n@@ -4533,6 +4592,7 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n   sec: TPipeSecurity;\r\n   rd, wr: THandle;\r\n begin\r\n+  CheckStdinContent;\r\n   // basic execution with stdout and exit code - no shell on Windows\r\n   p := TExternalProcess.Create;\r\n   try\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.os.posix",
+        "mormot.core.os.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    }
+  ]
+}
