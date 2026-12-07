@@ -1,0 +1,578 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-06",
+  "edition_title": {
+    "en": "OpenSSL fixes certificate key ownership and enforces signature key types",
+    "fr": "OpenSSL corrige la propriété des clés de certificat et vérifie leur type",
+    "zh": "OpenSSL 修正证书密钥所有权并核对签名密钥类型",
+    "ru": "OpenSSL уточняет владение ключами сертификатов и проверяет их тип"
+  },
+  "intro": {
+    "en": "Two changes deserve a close look in OpenSSL backends: certificate key access now borrows the key, and signature paths check key types as ML-DSA support arrives. The same edition corrects Oracle BLOB binding and improves asynchronous HTTP response handling.",
+    "fr": "Deux changements méritent une vérification sous OpenSSL : l’accès à une clé de certificat l’emprunte et les signatures contrôlent le type de clé avec l’arrivée de ML-DSA. L’édition corrige aussi la liaison des BLOB Oracle et les réponses HTTP asynchrones.",
+    "zh": "OpenSSL 后端值得关注两点：证书密钥访问改为借用，签名路径在引入 ML-DSA 时加强密钥类型检查。本期还修复 Oracle BLOB 绑定并改进异步 HTTP 响应处理。",
+    "ru": "В OpenSSL стоит проверить два изменения: ключ сертификата теперь заимствуется, а с появлением ML-DSA при подписи проверяется тип ключа. Также исправлена привязка BLOB Oracle и обработка асинхронных ответов HTTP."
+  },
+  "tldr": {
+    "en": [
+      "OpenSSL certificate and request key access now borrows the key; callers must not free borrowed results.",
+      "ML-DSA joins the OpenSSL 3.5+ backend; related commits enforce exact key-algorithm matching.",
+      "Oracle long BLOB binding passes the correct length-prefix pointer to OCI.",
+      "Async HTTP registers connections when handlers request a handle, and Linux accepted sockets normally no longer inherit a lingering close."
+    ],
+    "fr": [
+      "L’accès à la clé d’un certificat ou d’une requête OpenSSL l’emprunte ; l’appelant ne doit pas la libérer.",
+      "ML-DSA rejoint le backend OpenSSL 3.5 ou ultérieur ; les correctifs associés imposent la correspondance exacte de la clé.",
+      "La liaison Oracle des gros BLOB transmet à OCI le bon pointeur du préfixe de longueur.",
+      "HTTP asynchrone inscrit les connexions à la lecture du handle ; sous Linux, les sockets acceptés n’héritent généralement plus du linger à la fermeture."
+    ],
+    "zh": [
+      "OpenSSL 证书和请求的密钥访问现为借用；调用方不得释放借用结果。",
+      "OpenSSL 3.5 及以上后端新增 ML-DSA，并严格匹配密钥算法。",
+      "Oracle 长 BLOB 绑定向 OCI 传入正确的长度前缀指针。",
+      "异步 HTTP 在处理器读取句柄时注册连接；Linux 接受的套接字通常不再继承关闭 linger。"
+    ],
+    "ru": [
+      "Доступ к ключу сертификата или запроса OpenSSL теперь заимствует его; вызывающий код не должен освобождать результат.",
+      "В OpenSSL 3.5 и новее добавлен ML-DSA; сопутствующие правки требуют точного соответствия ключа алгоритму.",
+      "Привязка длинных BLOB Oracle передаёт OCI правильный указатель на префикс длины.",
+      "Асинхронный HTTP регистрирует соединение при чтении дескриптора; принятые сокеты Linux обычно больше не наследуют задержку закрытия."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Test the complete edition head 61da700c5ca6ec81ae4a014b27a0c6a24b87d0ab (2.4.18466), rather than the first ML-DSA commit alone. Audit X509.GetPublicKey and X509_REQ.GetPublicKey ownership before deployment; exercise Oracle BLOB writes and early async responses if used. The raw payload lists no superseded_by records identifying a later landing target.",
+    "fr": "Testez la tête complète 61da700c5ca6ec81ae4a014b27a0c6a24b87d0ab (2.4.18466), sans vous arrêter au premier commit ML-DSA. Vérifiez la propriété des résultats de X509.GetPublicKey et X509_REQ.GetPublicKey avant de déployer ; testez l’écriture de BLOB Oracle et les réponses asynchrones précoces si utilisées. Aucun superseded_by ne désigne une révision ultérieure.",
+    "zh": "测试完整的本期头提交 61da700c5ca6ec81ae4a014b27a0c6a24b87d0ab（2.4.18466），不要只采用首个 ML-DSA 提交。部署前审查 X509.GetPublicKey 和 X509_REQ.GetPublicKey 的所有权，并按实际使用情况测试 Oracle BLOB 写入及提前异步响应。原始数据未提供指向更晚目标的 superseded_by 记录。",
+    "ru": "Проверьте полную ревизию выпуска 61da700c5ca6ec81ae4a014b27a0c6a24b87d0ab (2.4.18466), не ограничиваясь первым коммитом ML-DSA. Перед развёртыванием проверьте владение результатами X509.GetPublicKey и X509_REQ.GetPublicKey, а при использовании проверьте запись BLOB Oracle и ранние асинхронные ответы. В исходных данных нет superseded_by с более поздней целью."
+  },
+  "entries": [
+    {
+      "sha": "f4b69b5dc21c841c8783c60370d806c388b5458b",
+      "headline": {
+        "en": "HTTP requests expose their associated connection",
+        "fr": "Les requêtes HTTP exposent leur connexion associée",
+        "zh": "HTTP 请求公开关联连接",
+        "ru": "HTTP-запросы предоставляют связанное соединение"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "THttpServerRequest.Connection exposes the optional low-level object; the async server uses it instead of accessing the backing field through a helper subclass. Network test waits are shortened.",
+        "fr": "THttpServerRequest.Connection expose l’objet bas niveau facultatif ; le serveur asynchrone l’utilise sans sous-classe auxiliaire. Les attentes des tests réseau sont raccourcies.",
+        "zh": "THttpServerRequest.Connection 公开可选的底层对象；异步服务器不再借助辅助子类访问字段。网络测试缩短等待时间。",
+        "ru": "THttpServerRequest.Connection предоставляет необязательный объект низкого уровня без вспомогательного подкласса. В сетевых тестах сокращено ожидание."
+      },
+      "impact": {
+        "en": "Delphi/FPC handlers can inspect the associated object when present; it may be nil and is not always a THttpAsyncServerConnection.",
+        "fr": "Les gestionnaires Delphi/FPC peuvent consulter cet objet s’il existe ; il peut valoir nil et n’est pas toujours un THttpAsyncServerConnection.",
+        "zh": "Delphi/FPC 处理器可检查此对象；它可能为 nil，也不一定是 THttpAsyncServerConnection。",
+        "ru": "Обработчики Delphi/FPC могут проверить объект, если он задан; он может быть nil и не всегда является THttpAsyncServerConnection."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.server"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpServerRequest.Connection",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "e9de7fdc49eb1394d27529ba60d6e39c4883dbec",
+      "headline": {
+        "en": "Request fields are reordered without a logic change",
+        "fr": "Les champs de requête sont réordonnés sans changement de logique",
+        "zh": "请求字段重排但逻辑不变",
+        "ru": "Поля запроса переставлены без изменения логики"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "The diff only moves the backing field fAsyncConnection within THttpServerRequest and aligns comments.",
+        "fr": "Le diff déplace seulement fAsyncConnection dans THttpServerRequest et aligne les commentaires.",
+        "zh": "差异仅移动 THttpServerRequest 内的 fAsyncConnection 字段并对齐注释。",
+        "ru": "Изменение только перемещает поле fAsyncConnection внутри THttpServerRequest и выравнивает комментарии."
+      },
+      "impact": {
+        "en": "No application behavior change for Delphi or FPC after recompilation.",
+        "fr": "Aucun changement de comportement applicatif après recompilation sous Delphi ou FPC.",
+        "zh": "Delphi 或 FPC 应用重新编译后行为不变。",
+        "ru": "После перекомпиляции поведение приложений Delphi и FPC не меняется."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.server"
+      ]
+    },
+    {
+      "sha": "f535ad5cbfe6bb5ed7a8e79315c7f877d5521830",
+      "headline": {
+        "en": "An internal virtual hook replaces the async-handle event",
+        "fr": "Une méthode virtuelle interne remplace l’événement de handle asynchrone",
+        "zh": "内部虚方法替代异步句柄事件",
+        "ru": "Внутренний виртуальный метод заменяет событие получения дескриптора"
+      },
+      "category": "refactor",
+      "severity": "medium",
+      "what_changed": {
+        "en": "AsyncHandle calls the protected THttpServerGeneric.AsyncHandleRetrieved hook; THttpAsyncServer registers live connections through it, including with a custom RequestClass.",
+        "fr": "AsyncHandle appelle la méthode protégée THttpServerGeneric.AsyncHandleRetrieved ; THttpAsyncServer inscrit ainsi les connexions actives, y compris avec une RequestClass personnalisée.",
+        "zh": "AsyncHandle 调用受保护的 THttpServerGeneric.AsyncHandleRetrieved；THttpAsyncServer 通过它注册活跃连接，也适用于自定义 RequestClass。",
+        "ru": "AsyncHandle вызывает защищённый THttpServerGeneric.AsyncHandleRetrieved; THttpAsyncServer регистрирует активные соединения, в том числе с пользовательским RequestClass."
+      },
+      "impact": {
+        "en": "Retrieve AsyncHandle in the Delphi/FPC request thread. The event introduced earlier in this batch is no longer available.",
+        "fr": "Lisez AsyncHandle dans le thread de requête Delphi/FPC. L’événement introduit plus tôt dans cette série n’est plus disponible.",
+        "zh": "在 Delphi/FPC 的请求线程读取 AsyncHandle；本批较早新增的事件不再可用。",
+        "ru": "Получайте AsyncHandle в потоке запроса Delphi/FPC. Событие, введённое ранее в этой серии, больше недоступно."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.server"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpServerRequest.OnAsyncHandle",
+          "change": "removed"
+        },
+        {
+          "symbol": "TOnHttpServerAsyncHandle",
+          "change": "removed"
+        }
+      ]
+    },
+    {
+      "sha": "0e76cffc0e67ade31aeafc5c65889ba276ba37f1",
+      "headline": {
+        "en": "Async TCP disables linger on the listener once",
+        "fr": "Le serveur TCP asynchrone désactive linger une fois sur l’écoute",
+        "zh": "异步 TCP 只在监听套接字上关闭 linger",
+        "ru": "Асинхронный TCP отключает linger один раз на слушающем сокете"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncServer.DoExecute moves SetLinger(-1) from the accept loop to just after BindPort; the Linux test checks inherited linger and close behavior.",
+        "fr": "TAsyncServer.DoExecute déplace SetLinger(-1) de la boucle d’acceptation à la suite de BindPort ; le test Linux vérifie linger et la fermeture du socket accepté.",
+        "zh": "TAsyncServer.DoExecute 将 SetLinger(-1) 从接受循环移至 BindPort 之后；Linux 测试检查继承的 linger 与关闭行为。",
+        "ru": "TAsyncServer.DoExecute переносит SetLinger(-1) из цикла приёма сразу после BindPort; тест Linux проверяет наследование linger и закрытие."
+      },
+      "impact": {
+        "en": "Linux Delphi/FPC async servers avoid an extra setting per accept and normally inherit non-lingering close; a connection accepted by the kernel before the reset may still inherit the old setting.",
+        "fr": "Sous Linux, les serveurs asynchrones Delphi/FPC évitent un réglage par connexion et héritent normalement d’une fermeture sans linger ; une connexion établie avant le réglage peut conserver l’ancienne valeur.",
+        "zh": "Linux 上 Delphi/FPC 异步服务器无需逐连接设置，通常继承无 linger 的关闭方式；在重置前完成握手的连接仍可能继承旧值。",
+        "ru": "Асинхронные серверы Delphi/FPC на Linux больше не задают флаг на каждом приёме и обычно наследуют закрытие без linger; раннее соединение может сохранить прежнюю настройку."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "789832f4cc750ee8e6d606be9e3100a83e8e5e83",
+      "headline": {
+        "en": "Certificate key access now returns a borrowed pointer",
+        "fr": "L’accès à la clé d’un certificat renvoie un pointeur emprunté",
+        "zh": "证书密钥访问现返回借用指针",
+        "ru": "Доступ к ключу сертификата возвращает заимствованный указатель"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "X509.GetPublicKey and X509_REQ.GetPublicKey use the OpenSSL get0 functions. Internal callers no longer free the returned key reference.",
+        "fr": "X509.GetPublicKey et X509_REQ.GetPublicKey utilisent les fonctions get0 d’OpenSSL. Les appelants internes ne libèrent plus la clé renvoyée.",
+        "zh": "X509.GetPublicKey 与 X509_REQ.GetPublicKey 改用 OpenSSL 的 get0 函数。内部调用不再释放返回的密钥。",
+        "ru": "X509.GetPublicKey и X509_REQ.GetPublicKey используют функции get0 OpenSSL. Внутренние вызовы больше не освобождают полученный ключ."
+      },
+      "impact": {
+        "en": "Delphi/FPC code using the low-level wrappers must not free the borrowed key or use it after its certificate or request is freed. Code needing an owned reference must acquire one explicitly.",
+        "fr": "Sous Delphi/FPC, ne libérez pas cette clé empruntée et ne l’utilisez pas après la libération du certificat ou de la requête. Prenez explicitement une référence si vous devez en être propriétaire.",
+        "zh": "使用底层封装的 Delphi/FPC 代码不得释放借用密钥，也不得在证书或请求释放后使用；若需自有引用，必须显式获取。",
+        "ru": "Код Delphi/FPC не должен освобождать заимствованный ключ или использовать его после освобождения сертификата либо запроса. Для владения получите отдельную ссылку."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.openssl",
+        "mormot.lib.openssl11"
+      ],
+      "action_detail": {
+        "en": "Audit X509.GetPublicKey and X509_REQ.GetPublicKey call sites. Remove cleanup of borrowed results, or acquire a separate owned reference before using the key beyond its owner’s lifetime.",
+        "fr": "Auditez les appels à X509.GetPublicKey et X509_REQ.GetPublicKey. Ne libérez pas les résultats empruntés ; prenez une référence propre si la clé doit survivre à son propriétaire.",
+        "zh": "审查 X509.GetPublicKey 和 X509_REQ.GetPublicKey 调用点。不要释放借用结果；若密钥需比所有者存活更久，应单独获取持有引用。",
+        "ru": "Проверьте вызовы X509.GetPublicKey и X509_REQ.GetPublicKey. Не освобождайте заимствованные ключи; если ключ нужен после освобождения владельца, получите отдельную ссылку."
+      },
+      "api_changes": [
+        {
+          "symbol": "X509.GetPublicKey",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "X509_REQ.GetPublicKey",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "X509_get0_pubkey",
+          "change": "added"
+        },
+        {
+          "symbol": "X509_REQ_get0_pubkey",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "c032ce60675dee7e78a41d6ffdcb9bd8681da560",
+      "headline": {
+        "en": "An async handle registers a connection before the handler returns",
+        "fr": "Le handle asynchrone inscrit la connexion avant la fin du gestionnaire",
+        "zh": "异步句柄可在处理器返回前注册连接",
+        "ru": "Асинхронный дескриптор регистрирует соединение до возврата обработчика"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpServerRequest.AsyncHandle invokes registration on demand. This revision wires it through OnAsyncHandle, replaced by an internal hook later in the same edition.",
+        "fr": "THttpServerRequest.AsyncHandle déclenche l’inscription à la demande. Cette révision utilise OnAsyncHandle, remplacé par une méthode interne plus loin dans l’édition.",
+        "zh": "THttpServerRequest.AsyncHandle 按需触发注册。此修订通过 OnAsyncHandle 实现，该事件在本期后续提交中被内部钩子替代。",
+        "ru": "THttpServerRequest.AsyncHandle запускает регистрацию по запросу. В этой ревизии используется OnAsyncHandle, позднее заменённый внутренним методом."
+      },
+      "impact": {
+        "en": "On multithreaded non-TLS POSIX async servers, a Delphi/FPC worker can find the connection once the handler has obtained its handle, rather than losing an early response on lookup.",
+        "fr": "Sur les serveurs asynchrones POSIX multithreads sans TLS, un worker Delphi/FPC retrouve la connexion dès la lecture du handle ; une réponse précoce n’est plus perdue à la recherche.",
+        "zh": "在多线程非 TLS POSIX 异步服务器上，处理器取得句柄后 Delphi/FPC 工作线程便可查到连接，不再因查找失败丢失提前响应。",
+        "ru": "В многопоточных асинхронных серверах POSIX без TLS поток Delphi/FPC находит соединение после получения дескриптора и не теряет ранний ответ на этапе поиска."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.server"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpServerRequest.AsyncHandle",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "THttpServerRequest.OnAsyncHandle",
+          "change": "added"
+        },
+        {
+          "symbol": "TOnHttpServerAsyncHandle",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "e18c5dcad021a8a4f9d6763cca213015677b37fa",
+      "headline": {
+        "en": "Linux async response closure avoids inherited linger",
+        "fr": "La fermeture asynchrone Linux évite le linger hérité",
+        "zh": "Linux 异步响应关闭不再受继承 linger 影响",
+        "ru": "Закрытие асинхронного ответа на Linux избегает унаследованного linger"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncServer.DoExecute disables linger on the accepted socket in the non-IOCP path. A later commit moves the reset to the listener.",
+        "fr": "TAsyncServer.DoExecute désactive linger sur le socket accepté hors IOCP. Un commit ultérieur déplace le réglage vers le socket d’écoute.",
+        "zh": "TAsyncServer.DoExecute 在非 IOCP 路径关闭已接受套接字的 linger；后续提交将此设置移到监听端。",
+        "ru": "TAsyncServer.DoExecute отключает linger на принятом сокете вне IOCP. Последующая правка переносит настройку на слушающий сокет."
+      },
+      "impact": {
+        "en": "Linux Delphi/FPC producers ending a chunked response avoid the inherited close wait of up to five seconds on this path.",
+        "fr": "Sous Linux, les producteurs Delphi/FPC qui terminent une réponse segmentée évitent sur ce chemin une attente de fermeture héritée pouvant atteindre cinq secondes.",
+        "zh": "Linux 上 Delphi/FPC 生产者结束分块响应时，可避免此路径继承的最长五秒关闭等待。",
+        "ru": "В Linux поток Delphi/FPC, завершающий ответ по частям, избегает унаследованного ожидания закрытия до пяти секунд."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "267b6584a4042c23b4cb3b6d7884dc81d3d14a74",
+      "headline": {
+        "en": "Changelog and crypto test follow up on the merge",
+        "fr": "Le journal et un test crypto suivent la fusion",
+        "zh": "变更日志与加密测试在合并后微调",
+        "ru": "Журнал и криптографический тест уточнены после слияния"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "The changelog mentions plain CGI alongside FastCGI and the crypto test gets a small follow-up edit.",
+        "fr": "Le journal mentionne CGI à côté de FastCGI et un test crypto reçoit une petite retouche.",
+        "zh": "变更日志在 FastCGI 之外标注普通 CGI，加密测试也有一处小调整。",
+        "ru": "В журнале рядом с FastCGI указан обычный CGI; в криптографический тест внесена небольшая правка."
+      },
+      "impact": {
+        "en": "No production change to Delphi or FPC application code.",
+        "fr": "Aucun changement en production pour le code applicatif Delphi ou FPC.",
+        "zh": "不改变 Delphi 或 FPC 应用的生产代码。",
+        "ru": "Рабочий код приложений Delphi и FPC не меняется."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": []
+    },
+    {
+      "sha": "beca267d0c990a9b3d08f500b519cc849d697f4d",
+      "headline": {
+        "en": "DHCP metrics check the whole counter record",
+        "fr": "Les métriques DHCP vérifient tous les compteurs",
+        "zh": "DHCP 指标检查整个计数器记录",
+        "ru": "Метрики DHCP проверяют всю запись счётчиков"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "IsZero for TDhcpMetrics passes SizeOf(m) rather than the number of counters to the bytewise test.",
+        "fr": "IsZero pour TDhcpMetrics transmet SizeOf(m) au contrôle par octets, plutôt que le nombre de compteurs.",
+        "zh": "TDhcpMetrics 的 IsZero 向逐字节检查传递 SizeOf(m)，而不是计数器个数。",
+        "ru": "IsZero для TDhcpMetrics передаёт побайтовой проверке SizeOf(m), а не количество счётчиков."
+      },
+      "impact": {
+        "en": "Delphi/FPC DHCP services can keep CSV intervals with activity only in later counters instead of treating them as empty.",
+        "fr": "Les services DHCP Delphi/FPC conservent les périodes CSV dont seuls les compteurs suivants sont actifs, au lieu de les considérer comme vides.",
+        "zh": "即使只有后部计数器非零，Delphi/FPC DHCP 服务也会保留对应 CSV 时段，不再判为空。",
+        "ru": "Сервисы DHCP на Delphi/FPC сохраняют интервалы CSV с активностью только в поздних счётчиках, не считая их пустыми."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.dhcp"
+      ]
+    },
+    {
+      "sha": "32762cebba3cf91cebe9ea7cd66f4b97a029cf82",
+      "headline": {
+        "en": "OpenSSL signature paths enforce the requested key algorithm",
+        "fr": "Les signatures OpenSSL imposent le type de clé demandé",
+        "zh": "OpenSSL 签名路径强制检查请求的密钥算法",
+        "ru": "Пути подписи OpenSSL требуют ключ запрошенного алгоритма"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "EvpKeyIsA checks Ed25519 and the exact ML-DSA parameter set in both directions. JWT, public-key verification and certificate paths apply these checks.",
+        "fr": "EvpKeyIsA vérifie Ed25519 et le jeu de paramètres ML-DSA exact dans les deux sens. Les chemins JWT, de vérification et de certificat s’appuient sur ces contrôles.",
+        "zh": "EvpKeyIsA 双向检查 Ed25519 和确切的 ML-DSA 参数集。JWT、公钥验证和证书路径应用这些检查。",
+        "ru": "EvpKeyIsA проверяет Ed25519 и точный набор параметров ML-DSA в обе стороны. Проверки применяются для JWT, открытых ключей и сертификатов."
+      },
+      "impact": {
+        "en": "Delphi/FPC services using OpenSSL reject keys that do not match the requested algorithm instead of silently using the key’s own algorithm.",
+        "fr": "Les services Delphi/FPC sous OpenSSL refusent une clé qui ne correspond pas à l’algorithme demandé au lieu d’utiliser celui de la clé.",
+        "zh": "使用 OpenSSL 的 Delphi/FPC 服务拒绝与请求算法不匹配的密钥，而不是静默使用密钥自身算法。",
+        "ru": "Сервисы Delphi/FPC на OpenSSL отклоняют ключ другого алгоритма вместо неявного использования его собственного алгоритма."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.openssl"
+      ]
+    },
+    {
+      "sha": "e19475081270c832eaae54398134e1eedd919749",
+      "headline": {
+        "en": "Oracle long binary binding computes the prefix pointer once",
+        "fr": "Oracle calcule une seule fois le pointeur du préfixe binaire long",
+        "zh": "Oracle 长二进制绑定只计算一次前缀指针",
+        "ru": "Oracle вычисляет указатель на префикс длинного двоичного параметра один раз"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "ExecutePrepared computes the SQLT_LVB prefix address once and uses it for the FPC_64 length write after UniqueString.",
+        "fr": "ExecutePrepared calcule une seule fois l’adresse du préfixe SQLT_LVB et l’utilise pour l’écriture de longueur sous FPC_64, après UniqueString.",
+        "zh": "ExecutePrepared 仅计算一次 SQLT_LVB 前缀地址，并在 UniqueString 后用于 FPC_64 的长度写入。",
+        "ru": "ExecutePrepared один раз вычисляет адрес префикса SQLT_LVB и использует его для записи длины на FPC_64 после UniqueString."
+      },
+      "impact": {
+        "en": "No additional Oracle behavior change is indicated beyond the preceding binding correction; Delphi still uses the string length prefix.",
+        "fr": "Aucun changement de comportement Oracle supplémentaire n’est indiqué après le correctif de liaison précédent ; Delphi utilise toujours le préfixe de longueur de la chaîne.",
+        "zh": "除前一项绑定修复外未发现额外 Oracle 行为变化；Delphi 仍使用字符串长度前缀。",
+        "ru": "После предыдущего исправления привязки новых изменений поведения Oracle не видно; Delphi по-прежнему использует префикс длины строки."
+      },
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.db.sql.oracle"
+      ]
+    },
+    {
+      "sha": "980d30f63bcdec178a455fc258d94ab2393cfdce",
+      "headline": {
+        "en": "Large Oracle BLOB parameters point to their length prefix",
+        "fr": "Les gros paramètres BLOB Oracle pointent vers leur préfixe de longueur",
+        "zh": "Oracle 大 BLOB 参数指向其长度前缀",
+        "ru": "Крупный параметр BLOB Oracle указывает на префикс длины"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSqlDBOracleStatement.ExecutePrepared passes the address of the 32-bit length prefix to OCI for SQLT_LVB, rather than the first data byte.",
+        "fr": "TSqlDBOracleStatement.ExecutePrepared transmet à OCI l’adresse du préfixe de longueur de 32 bits pour SQLT_LVB, au lieu du premier octet utile.",
+        "zh": "TSqlDBOracleStatement.ExecutePrepared 为 SQLT_LVB 向 OCI 传递 32 位长度前缀地址，而非首个数据字节。",
+        "ru": "TSqlDBOracleStatement.ExecutePrepared передаёт OCI адрес 32-битного префикса длины для SQLT_LVB вместо первого байта данных."
+      },
+      "impact": {
+        "en": "Delphi Oracle services using the affected binding path can write BLOB parameters of 2000 bytes or more without the reported ORA-01458 error.",
+        "fr": "Les services Delphi sur Oracle utilisant cette liaison peuvent écrire des BLOB de 2 000 octets ou plus sans l’erreur ORA-01458 signalée.",
+        "zh": "使用该绑定路径的 Delphi Oracle 服务可写入至少 2000 字节的 BLOB 参数，避免所报告的 ORA-01458 错误。",
+        "ru": "Сервисы Delphi с Oracle на этом пути могут записывать параметры BLOB от 2000 байт без указанной ошибки ORA-01458."
+      },
+      "action": "upgrade-recommended",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.oracle"
+      ],
+      "action_detail": {
+        "en": "For affected Oracle services, test inserting and updating BLOB parameters below and at or above 2000 bytes on your compiler target before rollout.",
+        "fr": "Dans les services Oracle concernés, testez les insertions et mises à jour de paramètres BLOB en dessous de 2 000 octets, puis à partir de ce seuil, avec votre compilateur cible.",
+        "zh": "受影响的 Oracle 服务上线前，应在目标编译器上测试小于 2000 字节及等于或大于该阈值的 BLOB 参数插入和更新。",
+        "ru": "Перед развёртыванием проверьте вставку и обновление BLOB-параметров меньше 2000 байт и начиная с этого порога на целевом компиляторе."
+      }
+    },
+    {
+      "sha": "a688b286a60be942ea727671e37a6805ce736001",
+      "headline": {
+        "en": "ML-DSA checks parameter sets and publishes sizes separately",
+        "fr": "ML-DSA contrôle les paramètres et publie les tailles séparément",
+        "zh": "ML-DSA 检查参数集并单独公布尺寸",
+        "ru": "ML-DSA проверяет наборы параметров и отдельно публикует размеры"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "OpenSSL key loading checks the requested ML-DSA parameter set. MLDSA_SECURITY, MLDSA_PUBSIZE and MLDSA_SIGSIZE separate security bits and raw byte sizes from CAA_SIZE. CAA_PURESIGNATURE identifies algorithms that sign without external hashing.",
+        "fr": "Le chargement OpenSSL vérifie le jeu de paramètres ML-DSA demandé. MLDSA_SECURITY, MLDSA_PUBSIZE et MLDSA_SIGSIZE séparent les bits de sécurité et tailles brutes en octets de CAA_SIZE. CAA_PURESIGNATURE identifie les algorithmes sans hachage externe.",
+        "zh": "OpenSSL 加载密钥时检查所请求的 ML-DSA 参数集。MLDSA_SECURITY、MLDSA_PUBSIZE 和 MLDSA_SIGSIZE 将安全位数与原始字节长度从 CAA_SIZE 中分离。CAA_PURESIGNATURE 标记无需外部哈希的算法。",
+        "ru": "OpenSSL сверяет набор параметров ML-DSA при загрузке. MLDSA_SECURITY, MLDSA_PUBSIZE и MLDSA_SIGSIZE отделяют стойкость в битах и размеры в байтах от CAA_SIZE. CAA_PURESIGNATURE отмечает алгоритмы без внешнего хеширования."
+      },
+      "impact": {
+        "en": "Delphi/FPC integrations should use the dedicated ML-DSA size tables and expect the OpenSSL backend to reject the wrong parameter set.",
+        "fr": "Les intégrations Delphi/FPC doivent utiliser les tables de tailles ML-DSA dédiées et prévoir le rejet d’un jeu de paramètres incorrect par OpenSSL.",
+        "zh": "Delphi/FPC 集成应使用专用 ML-DSA 尺寸表，并预期 OpenSSL 拒绝不匹配的参数集。",
+        "ru": "Интеграциям Delphi/FPC следует использовать отдельные таблицы размеров ML-DSA и ожидать отклонения неверного набора параметров OpenSSL."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.factory",
+        "mormot.crypt.openssl",
+        "mormot.crypt.pkcs11",
+        "mormot.crypt.x509"
+      ],
+      "api_changes": [
+        {
+          "symbol": "MLDSA_SECURITY",
+          "change": "added"
+        },
+        {
+          "symbol": "MLDSA_PUBSIZE",
+          "change": "added"
+        },
+        {
+          "symbol": "MLDSA_SIGSIZE",
+          "change": "added"
+        },
+        {
+          "symbol": "CAA_PURESIGNATURE",
+          "change": "added"
+        },
+        {
+          "symbol": "CAA_SIZE",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "OpenSslSign",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "OpenSslVerify",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "7d112876344f6a40ba53fc74de4223bf1726c18d",
+      "headline": {
+        "en": "OpenSSL 3.5 adds three ML-DSA signature variants",
+        "fr": "OpenSSL 3.5 donne accès à trois variantes de signature ML-DSA",
+        "zh": "OpenSSL 3.5 提供三种 ML-DSA 签名变体",
+        "ru": "OpenSSL 3.5 открывает доступ к трём вариантам подписи ML-DSA"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The crypto factory, JWT and OpenSSL certificate paths add ML-DSA-44, ML-DSA-65 and ML-DSA-87; JWT_MAXSIZE rises to 8192 bytes and the OpenSSL path requires version 3.5 or later.",
+        "fr": "La fabrique crypto ainsi que les chemins JWT et certificats OpenSSL ajoutent ML-DSA-44, ML-DSA-65 et ML-DSA-87 ; JWT_MAXSIZE passe à 8192 octets et le chemin OpenSSL requiert au moins la version 3.5.",
+        "zh": "加密工厂、JWT 与 OpenSSL 证书路径新增 ML-DSA-44、ML-DSA-65 和 ML-DSA-87；JWT_MAXSIZE 提升至 8192 字节，OpenSSL 路径要求 3.5 或更高版本。",
+        "ru": "Фабрика криптографии, JWT и сертификаты OpenSSL получают ML-DSA-44, ML-DSA-65 и ML-DSA-87; JWT_MAXSIZE увеличен до 8192 байт, а этот путь требует OpenSSL 3.5 или новее."
+      },
+      "impact": {
+        "en": "Delphi/FPC services can opt in with a supporting OpenSSL provider. PKCS#11 does not map these variants in this change, and JWT consumers must also support the chosen algorithm and token size.",
+        "fr": "Les services Delphi/FPC peuvent activer la fonction avec un fournisseur OpenSSL compatible. PKCS#11 ne prend pas en charge ces variantes ici ; les consommateurs JWT doivent aussi accepter l’algorithme et la taille du jeton.",
+        "zh": "Delphi/FPC 服务可在支持相应算法的 OpenSSL 提供程序上启用；此变更未为 PKCS#11 映射这些变体，JWT 消费端也必须支持所选算法和令牌大小。",
+        "ru": "Сервисы Delphi/FPC могут включить поддержку при наличии подходящего провайдера OpenSSL. PKCS#11 здесь не сопоставляет эти варианты; потребители JWT должны поддерживать алгоритм и размер токена."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.factory",
+        "mormot.crypt.jwt",
+        "mormot.crypt.openssl",
+        "mormot.crypt.pkcs11",
+        "mormot.crypt.rsa",
+        "mormot.crypt.x509",
+        "mormot.lib.openssl11"
+      ],
+      "api_changes": [
+        {
+          "symbol": "caaMLDSA44",
+          "change": "added"
+        },
+        {
+          "symbol": "caaMLDSA65",
+          "change": "added"
+        },
+        {
+          "symbol": "caaMLDSA87",
+          "change": "added"
+        },
+        {
+          "symbol": "ckaMlDsa44",
+          "change": "added"
+        },
+        {
+          "symbol": "ckaMlDsa65",
+          "change": "added"
+        },
+        {
+          "symbol": "ckaMlDsa87",
+          "change": "added"
+        },
+        {
+          "symbol": "CAA_MLDSA",
+          "change": "added"
+        },
+        {
+          "symbol": "CKA_MLDSA",
+          "change": "added"
+        }
+      ]
+    }
+  ]
+}
