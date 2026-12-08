@@ -1,0 +1,1754 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-07",
+  "edition_title": {
+    "en": "Bounded decompression, async proxy streaming and an Ed25519 migration",
+    "fr": "Décompression bornée, proxy asynchrone et migration Ed25519",
+    "zh": "有界解压、异步代理流式传输与 Ed25519 迁移",
+    "ru": "Распаковка с проверкой границ, потоковый прокси и миграция Ed25519"
+  },
+  "intro": {
+    "en": "Default decompression now checks buffer bounds, and custom decompressors must accept the compressed length. The asynchronous HTTP reverse proxy can stream fixed-length bodies. Delphi and FPC services using legacy internally issued Ed25519 certificates should check their signature OID before upgrading.",
+    "fr": "La décompression par défaut contrôle les limites des tampons ; les décompresseurs personnalisés doivent accepter la longueur compressée. Le proxy HTTP asynchrone peut transmettre en flux des corps de longueur fixe. Sous Delphi et FPC, vérifiez l’OID des anciens certificats Ed25519 émis en interne avant la mise à jour.",
+    "zh": "默认解压现在检查缓冲区边界，自定义解压器必须接收压缩数据长度。异步 HTTP 反向代理可以流式传输定长消息体。使用内部实现签发的旧 Ed25519 证书的 Delphi 和 FPC 服务，应在升级前核对证书签名算法 OID。",
+    "ru": "Распаковка по умолчанию проверяет границы буферов, а пользовательские распаковщики должны принимать размер входа. Асинхронный HTTP-прокси передаёт тела известной длины потоком. Сервисам Delphi и FPC со старыми сертификатами Ed25519 внутреннего выпуска стоит проверить OID подписи до обновления."
+  },
+  "tldr": {
+    "en": [
+      "Normal decompression is bounded; overrides of AlgoDecompressDestLen now take CompLen in bytes.",
+      "Reissue legacy Ed25519 certificates that carry the X25519 signature OID before updating.",
+      "Fixed-length HTTP proxy streaming is opt-in per async route.",
+      "OpenSSL 3.5+ provides ML-KEM key factories and ML-DSA operations for internal X.509.",
+      "JWT_MAXSIZE now caps the complete token at 8168 characters."
+    ],
+    "fr": [
+      "La décompression normale est bornée ; les redéfinitions de AlgoDecompressDestLen prennent CompLen en octets.",
+      "Réémettez les anciens certificats Ed25519 qui portent l’OID de signature X25519 avant la mise à jour.",
+      "Le mode flux HTTP de longueur fixe s’active par route asynchrone.",
+      "OpenSSL 3.5+ fournit les factories ML-KEM et les opérations ML-DSA pour X.509 interne.",
+      "JWT_MAXSIZE limite désormais le jeton complet à 8168 caractères."
+    ],
+    "zh": [
+      "默认解压采用有界解码；重写 AlgoDecompressDestLen 时新增以字节为单位的 CompLen。",
+      "更新前重新签发携带 X25519 签名 OID 的旧 Ed25519 证书。",
+      "定长 HTTP 流式代理需在异步路由上单独启用。",
+      "OpenSSL 3.5+ 提供 ML-KEM 密钥工厂以及内部 X.509 所用的 ML-DSA 操作。",
+      "JWT_MAXSIZE 将完整令牌限制为 8168 个字符。"
+    ],
+    "ru": [
+      "Обычная распаковка проверяет границы; переопределения AlgoDecompressDestLen принимают CompLen в байтах.",
+      "До обновления перевыпустите старые Ed25519-сертификаты с OID подписи X25519.",
+      "Потоковый режим HTTP известной длины включается отдельно для каждого асинхронного маршрута.",
+      "OpenSSL 3.5+ предоставляет фабрики ML-KEM и операции ML-DSA для внутреннего X.509.",
+      "JWT_MAXSIZE ограничивает весь токен до 8168 символов."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Reissue affected Ed25519 certificates and migrate AlgoDecompressDestLen overrides first. For this batch, use the reviewed edition head (2.4.18532) as a staging candidate rather than intermediate proxy or ML-KEM revisions. The payload identifies no later fixes; retest your backends before deployment.",
+    "fr": "Réémettez les certificats Ed25519 concernés puis adaptez les redéfinitions de AlgoDecompressDestLen. Pour ce lot, testez la tête de l’édition (2.4.18532) en préproduction plutôt que les révisions intermédiaires du proxy ou de ML-KEM. Aucun correctif ultérieur n’est indiqué ; retestez vos backends avant déploiement.",
+    "zh": "先重新签发受影响的 Ed25519 证书，再迁移 AlgoDecompressDestLen 的重写。此批次请用本期头版本 2.4.18532 进行预发布测试，不要停在代理或 ML-KEM 的中间提交。原始数据未标记后续修复；部署前应重测后端。",
+    "ru": "Сначала перевыпустите затронутые сертификаты Ed25519 и обновите переопределения AlgoDecompressDestLen. Для стенда возьмите итоговую ревизию выпуска 2.4.18532, а не промежуточные версии прокси или ML-KEM. Данные не помечают последующие исправления; перед развёртыванием повторите тесты."
+  },
+  "entries": [
+    {
+      "sha": "18b2c4628cd520324a22d1b39a57f7cdd1c9d0ff",
+      "headline": {
+        "en": "Fixed-length proxy streams return cleanly to HTTP parsing",
+        "fr": "Le proxy reprend correctement l’analyse HTTP après un flux de longueur fixe",
+        "zh": "定长代理流结束后恢复 HTTP 解析",
+        "ru": "После потока фиксированной длины прокси возобновляет разбор HTTP"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "Async relay state separates ownership of output from readiness and resumes buffered HTTP input after an exchange.",
+        "fr": "Le relais asynchrone sépare la gestion de la sortie des notifications de disponibilité et reprend les données HTTP en attente.",
+        "zh": "异步中继将输出所有权与就绪通知分开，并在交换结束后恢复处理缓冲的 HTTP 输入。",
+        "ru": "Асинхронная ретрансляция разделяет владение выходом и уведомления о готовности, а затем обрабатывает накопленный ввод."
+      },
+      "impact": {
+        "en": "Test persistent connections and pipelined requests through Delphi or FPC async reverse proxies before adopting this batch.",
+        "fr": "Testez les connexions persistantes et les requêtes en pipeline derrière un proxy asynchrone Delphi ou FPC.",
+        "zh": "升级前，请在 Delphi 或 FPC 异步反向代理中测试长连接和流水线请求。",
+        "ru": "Перед обновлением проверьте постоянные соединения и конвейер запросов в асинхронном прокси Delphi или FPC."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.acme",
+        "mormot.net.async",
+        "mormot.net.client",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "1f22483e58a020c68cf12a6a81d6ded522acd406",
+      "headline": {
+        "en": "Proxy header parsing shares more infrastructure",
+        "fr": "Le proxy mutualise le traitement des en-têtes",
+        "zh": "代理共用更多报头解析逻辑",
+        "ru": "Разбор заголовков прокси использует общие механизмы"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "The proxy consolidates header-name matching and reorganizes CGI/FastCGI filtering; strict HTTP parser checks are reformatted.",
+        "fr": "Le proxy unifie la comparaison des noms et réorganise le filtrage CGI/FastCGI ; les contrôles HTTP sont remis en forme.",
+        "zh": "代理统一匹配报头名称，重组 CGI/FastCGI 过滤，并调整严格 HTTP 检查的代码排版。",
+        "ru": "Прокси унифицирует сравнение имён заголовков и перестраивает фильтрацию CGI/FastCGI; проверки HTTP переформатированы."
+      },
+      "impact": {
+        "en": "No application code changes are indicated by this internal cleanup.",
+        "fr": "Ce remaniement interne n’impose pas de modification du code applicatif.",
+        "zh": "这次内部整理未要求修改应用代码。",
+        "ru": "Эта внутренняя переработка не требует изменений прикладного кода."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.http",
+        "mormot.net.proxy"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "9df68f17cf40d2ae181b65582dccf6e4d7e0964e",
+      "headline": {
+        "en": "Bearer header check applies the JWT limit directly",
+        "fr": "La limite JWT s’applique directement dans le contrôle Bearer",
+        "zh": "Bearer 报头检查直接使用 JWT 上限",
+        "ru": "Проверка Bearer напрямую использует предел JWT"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "The parser checks the full Authorization value against JWT_MAXSIZE plus the seven-character Bearer prefix.",
+        "fr": "Le parseur compare la longueur de la valeur Authorization à JWT_MAXSIZE plus les sept caractères du préfixe Bearer.",
+        "zh": "解析器用 JWT_MAXSIZE 加上七字符 Bearer 前缀的长度检查整个 Authorization 值。",
+        "ru": "Парсер сверяет длину всего значения Authorization с JWT_MAXSIZE плюс семь символов префикса Bearer."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can pass a token at the supported maximum through the Bearer helper.",
+        "fr": "Le helper Bearer accepte ainsi un jeton à la limite prise en charge dans les services Delphi et FPC.",
+        "zh": "Delphi 和 FPC 服务可通过 Bearer 辅助方法传入达到上限的令牌。",
+        "ru": "Сервисы Delphi и FPC могут передавать через помощник Bearer токен предельной длины."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.jwt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "3e62c9bc5e47eb209a82ebdbecfdd8609c608a21",
+      "headline": {
+        "en": "Async proxy routes can stream fixed-length bodies",
+        "fr": "Les routes du proxy asynchrone peuvent transmettre des corps de longueur fixe",
+        "zh": "异步代理路由支持流式传输定长消息体",
+        "ru": "Асинхронный прокси поддерживает потоковую передачу тел известной длины"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyUrlSettings adds StreamFixedLength and request/response header callbacks; TUriRouter.Process gains optional routing callbacks.",
+        "fr": "THttpProxyUrlSettings ajoute StreamFixedLength et des callbacks d’en-têtes ; TUriRouter.Process reçoit des callbacks de routage facultatifs.",
+        "zh": "THttpProxyUrlSettings 新增 StreamFixedLength 和请求及响应报头回调；TUriRouter.Process 新增可选路由回调。",
+        "ru": "В THttpProxyUrlSettings добавлены StreamFixedLength и обработчики заголовков, а в TUriRouter.Process — необязательные callbacks маршрутизации."
+      },
+      "impact": {
+        "en": "Delphi and FPC async proxy deployments can opt in per route; test origin framing and header edits before enabling.",
+        "fr": "Les proxys asynchrones Delphi et FPC peuvent activer cette option par route ; testez le cadrage HTTP et les modifications d’en-têtes.",
+        "zh": "Delphi 和 FPC 异步代理可按路由启用；请先测试源站消息分帧与报头修改。",
+        "ru": "В Delphi и FPC режим включается для отдельных маршрутов; сначала проверьте фрейминг и правки заголовков."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.server",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TOnHttpProxyHeaders",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.OnUpstreamRequestHeaders",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.OnDownstreamResponseHeaders",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.StreamFixedLength",
+          "change": "added"
+        },
+        {
+          "symbol": "TUriRouter.Process",
+          "change": "signature-changed",
+          "note": {
+            "en": "Adds optional OnlyExecute and EarlyExecute callbacks.",
+            "fr": "Ajoute les callbacks facultatifs OnlyExecute et EarlyExecute.",
+            "zh": "新增可选回调 OnlyExecute 和 EarlyExecute。",
+            "ru": "Добавлены необязательные callbacks OnlyExecute и EarlyExecute."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "47c8435178ddb4c4e07bc3aae23ce883d2818443",
+      "headline": {
+        "en": "PRNG documentation distinguishes entropy from random output",
+        "fr": "La documentation du PRNG distingue entropie et sortie aléatoire",
+        "zh": "PRNG 文档区分熵材料与随机输出",
+        "ru": "Документация PRNG отделяет энтропию от случайного вывода"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "The PRNG and RSA notes explain OS-source limits, POSIX padding and how FillRandomTrusted handles entropy-source failure.",
+        "fr": "Les notes PRNG et RSA précisent les limites système, le remplissage POSIX et la gestion des échecs par FillRandomTrusted.",
+        "zh": "PRNG 和 RSA 文档说明系统熵获取上限、POSIX 填充及 FillRandomTrusted 对熵源失败的处理。",
+        "ru": "В разделах PRNG и RSA описаны пределы ОС, заполнение POSIX и реакция FillRandomTrusted на отказ источника."
+      },
+      "impact": {
+        "en": "The documentation clarifies the contract without requiring an application code change.",
+        "fr": "Il s’agit d’une clarification du contrat, sans modification à apporter au code applicatif.",
+        "zh": "这是对现有契约的澄清，无需修改应用代码。",
+        "ru": "Разъяснение контракта не требует изменений прикладного кода."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.core"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "c805b1c18be35bfdc1e98197f7856a2b4bad7f4f",
+      "headline": {
+        "en": "HTTP parsing gains a bounded streaming mode",
+        "fr": "Le parseur HTTP peut traiter les corps par segments bornés",
+        "zh": "HTTP 解析新增有界流式模式",
+        "ru": "Разбор HTTP получает ограниченный потоковый режим"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpRequestContext adds strict framing checks and a body-span API that consumes fixed-length data subject to available output capacity.",
+        "fr": "THttpRequestContext ajoute un contrôle strict du cadrage et une API qui consomme le corps de longueur fixe selon la capacité de sortie.",
+        "zh": "THttpRequestContext 新增严格分帧检查，以及按剩余输出容量消耗定长消息体的分段接口。",
+        "ru": "THttpRequestContext проверяет фрейминг в строгом режиме и читает тело известной длины порциями по доступному объёму выхода."
+      },
+      "impact": {
+        "en": "Ordinary parsing is unchanged unless the stricter option or span API is used.",
+        "fr": "L’analyse ordinaire reste inchangée sans activation du mode strict ou utilisation de cette API.",
+        "zh": "未启用严格选项或使用分段接口时，常规解析不受影响。",
+        "ru": "Обычный разбор не меняется без строгой опции или вызова нового API."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.http",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "hroStrictFramingHeaders",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpBodyReadResult",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpRequestContext.ProcessReadBodySpan",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "dfea4ddee9cc6f5a67d71cfcf766e5245288bbfd",
+      "headline": {
+        "en": "Normal decompression now checks buffer bounds",
+        "fr": "La décompression normale vérifie désormais les limites des tampons",
+        "zh": "默认解压现在检查缓冲区边界",
+        "ru": "Обычная распаковка теперь проверяет границы буферов"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "TAlgoCompress uses bounded decoding in aclNormal and stream decompression, keeps CRC checks, and aliases aclSafeSlow to aclNormal.",
+        "fr": "TAlgoCompress borne les lectures et écritures en mode aclNormal et en décompression de flux, conserve les CRC et fait de aclSafeSlow un alias de aclNormal.",
+        "zh": "TAlgoCompress 在 aclNormal 和流解压中采用有界解码，保留 CRC 检查，并将 aclSafeSlow 设为 aclNormal 的别名。",
+        "ru": "TAlgoCompress применяет ограниченное декодирование в aclNormal и при распаковке потока, сохраняет CRC и делает aclSafeSlow псевдонимом aclNormal."
+      },
+      "impact": {
+        "en": "Review any aclNoCrcFast use on Delphi or FPC: that mode still assumes trusted compressed data.",
+        "fr": "Vérifiez les appels à aclNoCrcFast sous Delphi ou FPC : ce mode suppose toujours des données compressées fiables.",
+        "zh": "检查 Delphi 或 FPC 中 aclNoCrcFast 的用法：该模式仍只适用于可信压缩数据。",
+        "ru": "Проверьте aclNoCrcFast в Delphi/FPC: этот режим по-прежнему рассчитан на доверенные данные."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.buffers",
+        "test.core.data"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "aclNormal",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "aclSafeSlow",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TAlgoCompress.StreamUnCompress",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "8683933493e83ae79b5b84dd1fbe3278cd3273d1",
+      "headline": {
+        "en": "Custom decompressors must accept the compressed length",
+        "fr": "Les décompresseurs personnalisés doivent accepter la taille compressée",
+        "zh": "自定义解压器必须接收压缩数据长度",
+        "ru": "Пользовательские распаковщики должны принимать размер входа"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "TAlgoCompress.AlgoDecompressDestLen adds CompLen in bytes; SynLZ and Zstd handle invalid or truncated lengths, and TAlgoGZ still directs callers to DecompressHeader.",
+        "fr": "TAlgoCompress.AlgoDecompressDestLen ajoute CompLen en octets ; SynLZ et Zstd gèrent les tailles invalides ou tronquées, et TAlgoGZ renvoie toujours à DecompressHeader.",
+        "zh": "TAlgoCompress.AlgoDecompressDestLen 新增以字节为单位的 CompLen；SynLZ 和 Zstd 处理无效或截断的长度，而 TAlgoGZ 仍要求使用 DecompressHeader。",
+        "ru": "В TAlgoCompress.AlgoDecompressDestLen добавлен CompLen в байтах; SynLZ и Zstd обрабатывают неверный или усечённый ввод, а TAlgoGZ по-прежнему направляет к DecompressHeader."
+      },
+      "impact": {
+        "en": "Custom Delphi and FPC subclasses and direct callers of AlgoDecompressDestLen need source changes.",
+        "fr": "Les sous-classes Delphi et FPC et les appels directs à AlgoDecompressDestLen doivent être adaptés.",
+        "zh": "Delphi 和 FPC 的自定义子类及 AlgoDecompressDestLen 的直接调用点需要更新。",
+        "ru": "В Delphi и FPC нужно обновить наследников и прямые вызовы AlgoDecompressDestLen."
+      },
+      "action": "migration-required",
+      "action_detail": {
+        "en": "Add CompLen, the available compressed length in bytes, to callers and overrides.",
+        "fr": "Ajoutez CompLen, la longueur compressée disponible en octets, aux appels et aux redéfinitions.",
+        "zh": "调用和重写时新增 CompLen，即可用的压缩字节数。",
+        "ru": "Добавьте CompLen, доступный размер сжатого ввода в байтах, в вызовы и переопределения."
+      },
+      "units": [
+        "mormot.core.buffers",
+        "mormot.core.zip",
+        "mormot.lib.zstd",
+        "test.core.data"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TAlgoCompress.AlgoDecompressDestLen",
+          "change": "signature-changed",
+          "note": {
+            "en": "Add CompLen, the available compressed length in bytes, to callers and overrides.",
+            "fr": "Ajoutez CompLen, la longueur compressée disponible en octets, aux appels et aux redéfinitions.",
+            "zh": "调用和重写时新增 CompLen，即可用的压缩字节数。",
+            "ru": "Добавьте CompLen, доступный размер сжатого ввода в байтах, в вызовы и переопределения."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "4ade040e20a879a1f00e471f7731854fb99188e4",
+      "headline": {
+        "en": "Linux entropy checks errno only after a syscall error",
+        "fr": "La lecture d’entropie Linux ne consulte errno qu’en cas d’erreur",
+        "zh": "Linux 熵读取只在系统调用报错后检查 errno",
+        "ru": "В Linux errno проверяется только после ошибки чтения энтропии"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "LinuxGetRandom records the syscall result and treats ENOSYS as permanent only after a negative return.",
+        "fr": "LinuxGetRandom conserve le résultat de l’appel système et ne traite ENOSYS comme définitif qu’après un retour négatif.",
+        "zh": "LinuxGetRandom 保存系统调用结果，仅在返回负值时将 ENOSYS 视为永久不支持。",
+        "ru": "LinuxGetRandom сохраняет результат системного вызова и считает ENOSYS постоянным отказом только при отрицательном результате."
+      },
+      "impact": {
+        "en": "A short read no longer disables getrandom based on stale errno in a Linux backend.",
+        "fr": "Une lecture courte ne désactive plus getrandom à cause d’un ancien errno sur un backend Linux.",
+        "zh": "在 Linux 后端，短读不再因残留的 errno 导致 getrandom 被禁用。",
+        "ru": "Недочитанные данные больше не отключают getrandom по устаревшему errno в Linux."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.os"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "270d04997e0d298e8cecf8cbb6a7e03fe68fa0ad",
+      "headline": {
+        "en": "Async relay slots can use TLS connection I/O",
+        "fr": "Les relais asynchrones peuvent utiliser les entrées-sorties TLS",
+        "zh": "异步中继槽可使用 TLS 连接的读写接口",
+        "ru": "Асинхронная ретрансляция умеет читать и писать через TLS"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncConnectionRelay now routes reads and writes through the connection when TLS is attached and avoids counting receive bytes twice.",
+        "fr": "TAsyncConnectionRelay passe par la connexion pour lire et écrire en présence de TLS et évite de compter deux fois les octets reçus.",
+        "zh": "连接启用 TLS 时，TAsyncConnectionRelay 通过连接执行读写，并避免重复统计收到的字节。",
+        "ru": "При наличии TLS TAsyncConnectionRelay выполняет ввод-вывод через соединение и не учитывает принятые байты дважды."
+      },
+      "impact": {
+        "en": "The change is in relay transport dispatch; it does not by itself enable TLS for every proxy route.",
+        "fr": "Ce changement du transport n’active pas à lui seul TLS sur toutes les routes du proxy.",
+        "zh": "这只改变中继传输分派，不会自动为所有代理路由开启 TLS。",
+        "ru": "Меняется транспортная диспетчеризация, но TLS не включается автоматически для всех маршрутов."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "f766fe3d3d78a014310e5476bf689b256d684276",
+      "headline": {
+        "en": "RLE decoders validate run records and buffer limits",
+        "fr": "Les décodeurs RLE valident les séries et les limites des tampons",
+        "zh": "RLE 解码器验证游程记录和缓冲区边界",
+        "ru": "Декодеры RLE проверяют серии и границы буферов"
+      },
+      "category": "security",
+      "severity": "medium",
+      "what_changed": {
+        "en": "RleUnCompressPartial validates run records; TAlgoRleLZ also validates input and output bounds for partial decoding.",
+        "fr": "RleUnCompressPartial vérifie les séries ; TAlgoRleLZ vérifie aussi les limites d’entrée et de sortie pendant le décodage partiel.",
+        "zh": "RleUnCompressPartial 验证游程记录；TAlgoRleLZ 在部分解码时也检查输入和输出边界。",
+        "ru": "RleUnCompressPartial проверяет серии, а TAlgoRleLZ проверяет границы входа и выхода при частичной распаковке."
+      },
+      "impact": {
+        "en": "Delphi and FPC backends using bounded RLE paths can reject malformed compressed blocks earlier.",
+        "fr": "Les backends Delphi et FPC utilisant les chemins RLE bornés rejettent plus tôt les blocs compressés mal formés.",
+        "zh": "使用有界 RLE 路径的 Delphi 和 FPC 后端能更早拒绝格式错误的压缩块。",
+        "ru": "Серверы Delphi и FPC с ограниченным RLE-декодированием раньше отклоняют повреждённые блоки."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.base",
+        "mormot.core.buffers"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "ae69175b966f0df131c1c61381727a1f9aecbf5c",
+      "headline": {
+        "en": "OS entropy API makes acquisition and padding explicit",
+        "fr": "L’API d’entropie précise ce qui vient du système et du remplissage",
+        "zh": "系统熵 API 明确区分获取与填充",
+        "ru": "API системной энтропии разделяет чтение и заполнение"
+      },
+      "category": "security",
+      "severity": "medium",
+      "what_changed": {
+        "en": "FillSystemRandom hardens source handling and documents bounded POSIX acquisition and non-cryptographic padding; temporary L’Ecuyer state is cleared.",
+        "fr": "FillSystemRandom durcit la gestion des sources et documente les limites POSIX et le remplissage non cryptographique ; l’état temporaire L’Ecuyer est effacé.",
+        "zh": "FillSystemRandom 强化熵源处理，明确 POSIX 获取上限和非密码学填充，并清除临时 L’Ecuyer 状态。",
+        "ru": "FillSystemRandom укрепляет обработку источников, описывает лимиты POSIX и некриптографическое заполнение; временное состояние L’Ecuyer очищается."
+      },
+      "impact": {
+        "en": "On Delphi and FPC, do not treat large system-only entropy buffers as CSPRNG output; use TAesPrng.Fill for cryptographic bytes.",
+        "fr": "Sous Delphi et FPC, ne traitez pas les grands tampons d’entropie comme des octets cryptographiques ; utilisez TAesPrng.Fill.",
+        "zh": "在 Delphi 和 FPC 中，不要将大段系统熵缓冲区视作密码学随机输出；请使用 TAesPrng.Fill。",
+        "ru": "В Delphi и FPC не считайте большие буферы энтропии выходом CSPRNG; для криптографических байтов используйте TAesPrng.Fill."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.base",
+        "mormot.core.os",
+        "mormot.crypt.core",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "ac68e976e3050513ed8b8b92676104f3525c869e",
+      "headline": {
+        "en": "Proxy tests cover route rewriting",
+        "fr": "Les tests couvrent la réécriture des routes",
+        "zh": "代理测试覆盖路由重写",
+        "ru": "Тесты прокси проверяют переписывание маршрутов"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoHttpAsyncProxy exercises forwarded methods, bodies and headers on rewritten routes.",
+        "fr": "DoHttpAsyncProxy contrôle la transmission des méthodes, corps et en-têtes sur les routes réécrites.",
+        "zh": "DoHttpAsyncProxy 检查重写路由后的方法、消息体和报头转发。",
+        "ru": "DoHttpAsyncProxy проверяет пересылку методов, тел и заголовков при изменении маршрута."
+      },
+      "impact": {
+        "en": "Only the test suite changes; no production API changes.",
+        "fr": "Seule la suite de tests change, sans effet sur l’API de production.",
+        "zh": "仅修改测试套件，不改变生产 API。",
+        "ru": "Меняются только тесты, производственный API прежний."
+      },
+      "action": "none",
+      "units": [
+        "test.net.proto"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "64fad45195eca2febb8b0d37c7692e3a68dda59b",
+      "headline": {
+        "en": "Zstd partial calls respect output capacity",
+        "fr": "Zstd respecte la capacité du tampon en décodage partiel",
+        "zh": "Zstd 部分解压遵循输出容量",
+        "ru": "Частичная распаковка Zstd учитывает размер выхода"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAlgoZstd uses a DecompressTo helper with explicit output capacity and checks the native return code.",
+        "fr": "TAlgoZstd utilise DecompressTo avec une capacité de sortie explicite et vérifie le retour natif.",
+        "zh": "TAlgoZstd 使用带显式输出容量的 DecompressTo，并检查原生调用返回值。",
+        "ru": "TAlgoZstd использует DecompressTo с явной ёмкостью выхода и проверяет код нативного вызова."
+      },
+      "impact": {
+        "en": "Delphi and FPC code using the Zstd adapter gets a checked failure when the destination cannot hold the result.",
+        "fr": "L’adaptateur Zstd signale un échec sous Delphi et FPC si le résultat ne tient pas dans le tampon.",
+        "zh": "在 Delphi 和 FPC 中，若目标缓冲区装不下结果，Zstd 适配器会报告失败。",
+        "ru": "В Delphi и FPC адаптер Zstd возвращает ошибку, если результат не помещается."
+      },
+      "action": "none",
+      "units": [
+        "mormot.lib.zstd"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "705767a11daee994bd57fdd8dc63978b3ef7440c",
+      "headline": {
+        "en": "POSIX entropy limits the blocking-device read",
+        "fr": "L’entropie POSIX limite la lecture du périphérique bloquant",
+        "zh": "POSIX 熵获取限制阻塞设备的读取量",
+        "ru": "Чтение энтропии POSIX ограничено для блокирующего устройства"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "FillSystemRandom caps the preferred OS read at 256 bytes and the /dev/random fallback at 16; the remaining buffer is padded.",
+        "fr": "FillSystemRandom limite la source principale à 256 octets et le repli /dev/random à 16, puis complète le tampon.",
+        "zh": "FillSystemRandom 从首选系统源最多读 256 字节，从备用 /dev/random 最多读 16 字节，其余填充。",
+        "ru": "FillSystemRandom читает до 256 байт из основного источника и до 16 из /dev/random, заполняя остаток."
+      },
+      "impact": {
+        "en": "POSIX backends should regard the complete result as seed material, not uniformly OS-generated bytes.",
+        "fr": "Les backends POSIX doivent traiter le résultat comme une graine, pas comme des octets tous issus du système.",
+        "zh": "POSIX 后端应将结果视为种子材料，而不是全部来自系统的字节。",
+        "ru": "В POSIX весь буфер следует использовать как посевной материал, а не считать байтами ОС."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.os"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "bf6c8e2ffbae8bbacdc216dcd40e0707f3b1bfe0",
+      "headline": {
+        "en": "Async HTTP server gains a buffered proxy route helper",
+        "fr": "Le serveur HTTP asynchrone gagne un helper de routage proxy",
+        "zh": "异步 HTTP 服务器新增缓冲代理路由接口",
+        "ru": "Асинхронный HTTP-сервер получает буферизованный маршрут прокси"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyServerSettings.AddAsyncProxy registers an upstream route on the existing async server with an 8 MiB buffered-body limit at this revision.",
+        "fr": "THttpProxyServerSettings.AddAsyncProxy déclare une route amont sur le serveur existant ; cette révision limite les corps tamponnés à 8 Mio.",
+        "zh": "THttpProxyServerSettings.AddAsyncProxy 在现有服务器注册上游路由，此提交的缓冲体上限为 8 MiB。",
+        "ru": "THttpProxyServerSettings.AddAsyncProxy регистрирует маршрут на существующем сервере; в этой версии тело ограничено 8 МиБ."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can route common HTTP methods without a separate proxy pool; protocol upgrades are unsupported here.",
+        "fr": "Les services Delphi et FPC peuvent relayer les méthodes courantes sans pool séparé, mais pas les mises à niveau de protocole.",
+        "zh": "Delphi 和 FPC 服务可转发常用方法而不必另建代理线程池，但此路径不支持协议升级。",
+        "ru": "Delphi и FPC могут проксировать обычные методы без отдельного пула, но не переключение протокола."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServerSettings.AddAsyncProxy",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "5a2002831b9703351d651a9edb1a882de51e69d8",
+      "headline": {
+        "en": "Background pipe teardown waits for the worker to exit",
+        "fr": "Le tube d’arrière-plan attend la fin de son thread",
+        "zh": "后台管道销毁会等待工作线程退出",
+        "ru": "Фоновый канал ждёт завершения потока при удалении"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TBackgroundPipeStream.Destroy requests termination, aborts blocking pipe I/O and waits for the worker before freeing synchronization objects.",
+        "fr": "TBackgroundPipeStream.Destroy demande l’arrêt, débloque les entrées-sorties puis attend le thread avant de libérer la synchronisation.",
+        "zh": "TBackgroundPipeStream.Destroy 发出终止请求，解除管道 I/O 阻塞，等待线程退出后才释放同步对象。",
+        "ru": "TBackgroundPipeStream.Destroy запрашивает завершение, прерывает блокирующий ввод-вывод и ждёт поток перед освобождением синхронизации."
+      },
+      "impact": {
+        "en": "Delphi and FPC services that destroy background pipes during shutdown no longer release those objects while the worker is active.",
+        "fr": "À l’arrêt des services Delphi et FPC, ces objets ne sont plus libérés alors que le thread les utilise encore.",
+        "zh": "Delphi 和 FPC 服务关闭后台管道时，不再在线程仍活动时释放这些对象。",
+        "ru": "При остановке сервиса Delphi или FPC эти объекты не освобождаются, пока поток ещё работает."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Take the corrected build if you stop a TBackgroundPipeStream while its worker is active.",
+        "fr": "Adoptez le correctif si vous détruisez un TBackgroundPipeStream alors que le thread tourne.",
+        "zh": "若在线程仍运行时销毁 TBackgroundPipeStream，请采用修正后的版本。",
+        "ru": "Возьмите исправление, если удаляете TBackgroundPipeStream при активном рабочем потоке."
+      },
+      "units": [
+        "mormot.core.threads"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "55a399fe440f780c5e820b3d6cda30ce3039fb04",
+      "headline": {
+        "en": "OpenSSL key generation defaults to 3072-bit RSA",
+        "fr": "La génération RSA par OpenSSL passe à 3072 bits par défaut",
+        "zh": "OpenSSL 默认生成 3072 位 RSA 密钥",
+        "ru": "OpenSSL по умолчанию генерирует ключи RSA на 3072 бита"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "OPENSSL_RSA_DEFAULT_GENERATION_BITS sets OpenSSL RSA and RSA-PSS generation to 3072 bits unless overridden by OpenSslDefaultRsaBits.",
+        "fr": "OPENSSL_RSA_DEFAULT_GENERATION_BITS fixe RSA et RSA-PSS à 3072 bits, sauf réglage via OpenSslDefaultRsaBits.",
+        "zh": "OPENSSL_RSA_DEFAULT_GENERATION_BITS 将 RSA 和 RSA-PSS 的默认设为 3072 位，可用 OpenSslDefaultRsaBits 覆盖。",
+        "ru": "OPENSSL_RSA_DEFAULT_GENERATION_BITS задаёт 3072 бита для RSA и RSA-PSS, если не вызван OpenSslDefaultRsaBits."
+      },
+      "impact": {
+        "en": "New keys can differ in size from previous defaults; check key-generation policies in Delphi and FPC OpenSSL deployments.",
+        "fr": "Les nouvelles clés peuvent changer de taille ; vérifiez la politique de génération sous Delphi et FPC avec OpenSSL.",
+        "zh": "新密钥长度可能不同；请检查 Delphi 和 FPC 部署的 OpenSSL 密钥生成策略。",
+        "ru": "Размер новых ключей может измениться; проверьте политику генерации в Delphi и FPC с OpenSSL."
+      },
+      "action": "review",
+      "units": [
+        "mormot.crypt.openssl",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "OPENSSL_RSA_DEFAULT_GENERATION_BITS",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "6f8715eb84abd764e6361a927c329a133f264e4d",
+      "headline": {
+        "en": "Mixed X.509 chains separate issuer and subject algorithms",
+        "fr": "Les chaînes X.509 mixtes distinguent sujet et émetteur",
+        "zh": "混合 X.509 证书链区分签发者与主体算法",
+        "ru": "В смешанных цепочках X.509 различаются алгоритмы субъекта и издателя"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The internal X.509 code chooses pure signatures from the subject key for data and the issuer for certificate signatures; it rejects ML-DSA parameters.",
+        "fr": "Le code X.509 interne choisit les signatures pures selon la clé du sujet pour les données et celle de l’émetteur pour les certificats ; il rejette les paramètres ML-DSA.",
+        "zh": "内部 X.509 代码用主体密钥选择数据签名算法，用签发者密钥选择证书签名算法，并拒绝 ML-DSA 参数。",
+        "ru": "Внутренний X.509 выбирает чистую подпись по ключу субъекта для данных, по ключу издателя для сертификата и отклоняет параметры ML-DSA."
+      },
+      "impact": {
+        "en": "Delphi and FPC using mormot.crypt.x509 with OpenSSL 3.5+ should retest mixed RSA, EC and ML-DSA chains.",
+        "fr": "Sous Delphi ou FPC avec mormot.crypt.x509 et OpenSSL 3.5+, retestez les chaînes mixtes RSA, EC et ML-DSA.",
+        "zh": "使用 mormot.crypt.x509 和 OpenSSL 3.5+ 的 Delphi 或 FPC 应重新测试混合 RSA、EC 和 ML-DSA 链。",
+        "ru": "В Delphi и FPC с mormot.crypt.x509 и OpenSSL 3.5+ проверьте смешанные цепочки RSA, EC и ML-DSA."
+      },
+      "action": "review",
+      "units": [
+        "mormot.crypt.factory",
+        "mormot.crypt.openssl",
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "dc0559f89994da0db2d9b721b298186ff6b2a413",
+      "headline": {
+        "en": "HTTP download tests own their consumer thread",
+        "fr": "Le test de téléchargement possède son thread consommateur",
+        "zh": "HTTP 下载测试负责管理消费者线程",
+        "ru": "Тест загрузки HTTP управляет потоком-потребителем"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "TBodyDownloadPipe owns the consumer in DoHttpBodyDownload and gives both pipe directions bounded waits.",
+        "fr": "TBodyDownloadPipe gère le consommateur dans DoHttpBodyDownload et borne les deux attentes du tube.",
+        "zh": "TBodyDownloadPipe 在 DoHttpBodyDownload 中拥有消费者，并为管道两个方向设置等待上限。",
+        "ru": "TBodyDownloadPipe владеет потребителем в DoHttpBodyDownload и ограничивает ожидание в обе стороны."
+      },
+      "impact": {
+        "en": "This prevents hangs in the regression test without changing backend interfaces.",
+        "fr": "Cela évite le blocage du test sans modifier les interfaces du backend.",
+        "zh": "避免回归测试挂起，不改变后端接口。",
+        "ru": "Это предотвращает зависание теста без изменений интерфейсов сервера."
+      },
+      "action": "none",
+      "units": [
+        "test.net.proto"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "05418ebe89297372cdbe3d77c07fccf252dc046e",
+      "headline": {
+        "en": "Native RSA uses 3072-bit defaults on assembly targets",
+        "fr": "Le RSA natif passe à 3072 bits sur les cibles assembleur",
+        "zh": "原生 RSA 在汇编目标上默认使用 3072 位",
+        "ru": "Нативный RSA по умолчанию использует 3072 бита на ASM-целях"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "RSA_DEFAULT_GENERATION_BITS is 3072 under ASMINTELARM64 and remains 2048 on the other native targets.",
+        "fr": "RSA_DEFAULT_GENERATION_BITS vaut 3072 avec ASMINTELARM64 et reste à 2048 sur les autres cibles natives.",
+        "zh": "ASMINTELARM64 下 RSA_DEFAULT_GENERATION_BITS 为 3072，其他原生目标仍为 2048。",
+        "ru": "RSA_DEFAULT_GENERATION_BITS равен 3072 при ASMINTELARM64 и остаётся равен 2048 на других нативных целях."
+      },
+      "impact": {
+        "en": "Native key generation on Intel and FPC AArch64 can now produce larger default keys.",
+        "fr": "La génération native sur Intel et FPC AArch64 peut produire des clés plus grandes par défaut.",
+        "zh": "Intel 和 FPC AArch64 的原生生成路径可以默认生成更长的密钥。",
+        "ru": "На Intel и FPC AArch64 нативная генерация может выдавать более длинные ключи."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.factory"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "RSA_DEFAULT_GENERATION_BITS",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "a4676741dd8ef558833eec331bae3a79a7d7baee",
+      "headline": {
+        "en": "Network regressions report failures more precisely",
+        "fr": "Les tests réseau précisent leurs erreurs",
+        "zh": "网络回归测试更准确地报告失败",
+        "ru": "Сетевые тесты точнее сообщают об ошибках"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "The protocol suite uses more specific exception classes and introduces a timed accept check in a test helper.",
+        "fr": "La suite de protocoles choisit des classes d’exception plus précises et ajoute une attente bornée à un helper d’acceptation.",
+        "zh": "协议测试套件选用更具体的异常类，并在测试辅助例程中加入连接接收超时检查。",
+        "ru": "В тестах протоколов уточнены классы исключений и добавлено ожидание с тайм-аутом перед accept."
+      },
+      "impact": {
+        "en": "The failure diagnostics change only in tests, not in deployed backends.",
+        "fr": "Seuls les diagnostics des tests changent, pas les backends déployés.",
+        "zh": "仅修改测试失败诊断，不影响部署的后端。",
+        "ru": "Меняется только диагностика тестов, не развёрнутые серверы."
+      },
+      "action": "none",
+      "units": [
+        "test.net.proto"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "71bfda4fe4483e6d98b43d47a6776bd09f1b1d5a",
+      "headline": {
+        "en": "JWT generation and verification share an 8168-character ceiling",
+        "fr": "La génération et la vérification JWT partagent une limite de 8168 caractères",
+        "zh": "JWT 生成与验证统一为 8168 字符上限",
+        "ru": "JWT имеет общий предел в 8168 символов для создания и проверки"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "JWT_MAXSIZE sets one total token limit for TJwtAbstract.Compute and Verify; larger payloads no longer require a fixed decoding buffer.",
+        "fr": "JWT_MAXSIZE fixe un seul plafond pour TJwtAbstract.Compute et Verify ; les gros payloads ne dépendent plus d’un tampon de décodage fixe.",
+        "zh": "JWT_MAXSIZE 为 TJwtAbstract.Compute 和 Verify 设置统一的令牌长度上限，较大载荷不再依赖固定解码缓冲区。",
+        "ru": "JWT_MAXSIZE задаёт один предел для TJwtAbstract.Compute и Verify; большие данные больше не зависят от фиксированного буфера."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can handle larger JWTs, including ML-DSA signatures; intermediaries may impose smaller header budgets.",
+        "fr": "Delphi et FPC acceptent des JWT plus grands, notamment ML-DSA ; les intermédiaires peuvent limiter davantage les en-têtes.",
+        "zh": "Delphi 和 FPC 服务可处理较大的 JWT，包括 ML-DSA 签名；中间设备可能有更低的报头上限。",
+        "ru": "Сервисы Delphi и FPC обрабатывают более длинные JWT, в том числе ML-DSA; посредники могут ограничивать заголовки строже."
+      },
+      "action": "review",
+      "units": [
+        "mormot.crypt.jwt",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "JWT_MAXSIZE",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "f7847b9fc958c1ece09004703372eb08fcff2cbe",
+      "headline": {
+        "en": "Network test scheduling checks recycler readiness",
+        "fr": "La suite réseau observe la disponibilité du recyclage",
+        "zh": "网络测试调度检查连接回收就绪状态",
+        "ru": "Сетевые тесты проверяют готовность повторного использования соединений"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "The suite reorganizes protocol cases for parallel execution and adds TAsyncConnections.GC2Ready to observe recycler state.",
+        "fr": "La suite réorganise ses cas parallèles et ajoute TAsyncConnections.GC2Ready pour observer le recycleur.",
+        "zh": "测试套件调整并行用例，并新增 TAsyncConnections.GC2Ready 观察回收器状态。",
+        "ru": "Сценарии перераспределены для параллельного запуска, добавлен TAsyncConnections.GC2Ready для наблюдения за пулом."
+      },
+      "impact": {
+        "en": "The helper mainly supports tests; the diff does not establish a production throughput gain.",
+        "fr": "Le helper vise surtout les tests ; le diff ne démontre aucun gain de débit en production.",
+        "zh": "该辅助方法主要用于测试，差异不证明生产吞吐量提升。",
+        "ru": "Метод прежде всего нужен тестам; прироста пропускной способности в рабочей среде не показано."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TAsyncConnections.GC2Ready",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "50f5a018e6f9780eb2f7b39fcc374193d9e97810",
+      "headline": {
+        "en": "Proxy parameter building uses temporary buffers",
+        "fr": "Le proxy assemble ses paramètres dans des tampons temporaires",
+        "zh": "代理参数构建使用临时缓冲区",
+        "ru": "Сборка параметров прокси использует временные буферы"
+      },
+      "category": "performance",
+      "severity": "low",
+      "what_changed": {
+        "en": "CGI and FastCGI parameter and header assembly use temporary buffers and separator-based header matching.",
+        "fr": "CGI et FastCGI utilisent des tampons temporaires et une comparaison d’en-têtes par séparateurs.",
+        "zh": "CGI 和 FastCGI 的参数及报头构建改用临时缓冲区和按分隔符匹配的报头列表。",
+        "ru": "CGI и FastCGI собирают параметры и заголовки во временных буферах и сравнивают имена по списку с разделителем."
+      },
+      "impact": {
+        "en": "No caller change is shown; the benefit is less allocation for small parameter or header blocks.",
+        "fr": "Aucun appel à adapter ; les petits blocs de paramètres ou d’en-têtes nécessitent moins d’allocations.",
+        "zh": "调用方无需修改；较小的参数或报头块可减少分配。",
+        "ru": "Вызовы менять не нужно; для небольших блоков уменьшается число выделений памяти."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.proxy"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "501e8ee5eab76f2000ff365e419633a09d3b107f",
+      "headline": {
+        "en": "HTTP handlers can forward buffered requests asynchronously",
+        "fr": "Les handlers HTTP peuvent relayer les requêtes tamponnées en asynchrone",
+        "zh": "HTTP 处理器可异步转发缓冲请求",
+        "ru": "Обработчики HTTP могут асинхронно пересылать запросы из буфера"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "HttpAsyncProxyRequest uses the async server’s existing I/O threads, and the outbound client accepts a body and content type.",
+        "fr": "HttpAsyncProxyRequest réutilise les threads d’E/S du serveur ; le client sortant accepte un corps et son type.",
+        "zh": "HttpAsyncProxyRequest 复用服务器 I/O 线程，出站客户端接收消息体和内容类型。",
+        "ru": "HttpAsyncProxyRequest использует имеющиеся потоки ввода-вывода сервера, а исходящий клиент принимает тело и его тип."
+      },
+      "impact": {
+        "en": "Delphi and FPC handlers can forward requests without blocking on the origin; this initial path buffers both bodies.",
+        "fr": "Les handlers Delphi et FPC ne bloquent pas sur l’origine ; cette première version tamponne les deux corps.",
+        "zh": "Delphi 和 FPC 处理器可转发请求而不用阻塞等待源站；此初始路径缓冲请求体和响应体。",
+        "ru": "Обработчики Delphi и FPC не ждут источник блокирующим вызовом; в этой версии оба тела буферизуются."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.server",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "HttpAsyncProxyRequest",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncClientConnection.Http",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncClientConnections.StartRequest",
+          "change": "signature-changed",
+          "note": {
+            "en": "Adds optional aBody and aContentType parameters.",
+            "fr": "Ajoute les paramètres facultatifs aBody et aContentType.",
+            "zh": "新增可选参数 aBody 和 aContentType。",
+            "ru": "Добавлены необязательные aBody и aContentType."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "ac97aadc20f03bce190d4ba6177489a9203e66ed",
+      "headline": {
+        "en": "X.509 tests cover ML-DSA factory availability",
+        "fr": "Les tests X.509 couvrent la disponibilité des factories ML-DSA",
+        "zh": "X.509 测试覆盖 ML-DSA 工厂可用性",
+        "ru": "Тесты X.509 проверяют доступность фабрики ML-DSA"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "The crypto suite adds an ML-DSA-44 certificate fixture and checks X509Load and factory mismatches.",
+        "fr": "La suite ajoute un certificat ML-DSA-44 et vérifie X509Load et les incompatibilités de factories.",
+        "zh": "加密测试增加 ML-DSA-44 证书样本，检查 X509Load 和工厂不匹配。",
+        "ru": "Добавлен сертификат ML-DSA-44, проверяются X509Load и несовпадение фабрик."
+      },
+      "impact": {
+        "en": "The cases exercise compatible setups and missing support without changing certificate APIs.",
+        "fr": "Les cas couvrent la présence et l’absence du support, sans changer l’API des certificats.",
+        "zh": "测试覆盖支持与缺少支持的环境，不改变证书 API。",
+        "ru": "Тестируются установки с поддержкой и без неё; API сертификатов не меняется."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "ae9afee48b27eebc1bb6fa6c81114d69e86bceb1",
+      "headline": {
+        "en": "A TCP relay can carry bytes already read from the front socket",
+        "fr": "Le relais TCP peut reprendre les octets déjà lus côté client",
+        "zh": "TCP 中继可转发已从前端套接字读取的字节",
+        "ru": "TCP-ретрансляция сохраняет уже прочитанные байты клиента"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncConnections.StartTcpRelay adds optional aFrontData and aFrontLen parameters and validates the prefix against ASYNC_RELAY_SLOT_SIZE.",
+        "fr": "TAsyncConnections.StartTcpRelay ajoute aFrontData et aFrontLen et compare le préfixe à ASYNC_RELAY_SLOT_SIZE.",
+        "zh": "TAsyncConnections.StartTcpRelay 新增可选 aFrontData 和 aFrontLen，并按 ASYNC_RELAY_SLOT_SIZE 验证前缀。",
+        "ru": "TAsyncConnections.StartTcpRelay принимает необязательные aFrontData и aFrontLen и сверяет префикс с ASYNC_RELAY_SLOT_SIZE."
+      },
+      "impact": {
+        "en": "Delphi and FPC relay callers can preserve a bounded prefix ahead of the bytes still on the socket.",
+        "fr": "Les appelants Delphi et FPC peuvent relayer un préfixe borné avant les octets encore présents sur la socket.",
+        "zh": "Delphi 和 FPC 调用方可在套接字剩余数据之前保留一段有长度上限的前缀。",
+        "ru": "Вызывающий код Delphi и FPC может передать ограниченный префикс перед оставшимися в сокете байтами."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TAsyncConnections.StartTcpRelay",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "ASYNC_RELAY_SLOT_SIZE",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "e5fee64d0e97729cfa9473912fd05db9213b54df",
+      "headline": {
+        "en": "Async TCP listeners can relay to a resolved endpoint",
+        "fr": "Un serveur TCP asynchrone peut relayer vers une adresse résolue",
+        "zh": "异步 TCP 监听器可中继到已解析的端点",
+        "ru": "Асинхронный TCP-слушатель ретранслирует на разрешённый адрес"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncServer.CreateRelay listens for plain TCP and dials a resolved IPv4 or IPv6 upstream; tests exercise listener relay flow.",
+        "fr": "TAsyncServer.CreateRelay écoute en TCP simple et contacte une adresse IPv4 ou IPv6 résolue ; les tests couvrent ce chemin.",
+        "zh": "TAsyncServer.CreateRelay 监听普通 TCP，连接已解析的 IPv4 或 IPv6 上游地址；测试覆盖监听中继路径。",
+        "ru": "TAsyncServer.CreateRelay слушает обычный TCP и подключается к разрешённому IPv4 или IPv6; добавлены проверки этого пути."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can configure a plain TCP relay without writing an application protocol handler.",
+        "fr": "Les services Delphi et FPC peuvent configurer ce relais sans écrire de handler de protocole applicatif.",
+        "zh": "Delphi 和 FPC 服务无需编写应用协议处理器即可配置普通 TCP 中继。",
+        "ru": "Сервисы Delphi и FPC могут настроить простой TCP-ретранслятор без обработчика прикладного протокола."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TAsyncServer.CreateRelay",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "7a81ba95cea621b35d37dc0c38aee3d2cfaf2160",
+      "headline": {
+        "en": "OpenSSL KEM sizes follow the completed operation",
+        "fr": "Les tailles KEM suivent le résultat OpenSSL",
+        "zh": "OpenSSL KEM 输出采用实际长度",
+        "ru": "Размеры KEM соответствуют фактическому выводу OpenSSL"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "EVP_PKEY.Encapsulate and Decapsulate trim results to the lengths returned by OpenSSL.",
+        "fr": "EVP_PKEY.Encapsulate et Decapsulate ajustent les tailles aux longueurs retournées par OpenSSL.",
+        "zh": "EVP_PKEY.Encapsulate 和 Decapsulate 按 OpenSSL 返回的实际长度调整缓冲区。",
+        "ru": "EVP_PKEY.Encapsulate и Decapsulate обрезают буферы по длинам, возвращённым OpenSSL."
+      },
+      "impact": {
+        "en": "Delphi and FPC consumers of the OpenSSL adapter receive buffers sized to the actual output.",
+        "fr": "L’adaptateur OpenSSL de Delphi et FPC livre des tampons à la taille effectivement produite.",
+        "zh": "Delphi 和 FPC 的 OpenSSL 适配器返回与实际输出等长的缓冲区。",
+        "ru": "Адаптер OpenSSL в Delphi и FPC возвращает буферы фактического размера."
+      },
+      "action": "none",
+      "units": [
+        "mormot.lib.openssl11",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "cb99a4a2757eb74b9074a7af4ca9d5d248e47178",
+      "headline": {
+        "en": "Windows domain discovery prefers the primary AD domain",
+        "fr": "Windows privilégie le domaine AD principal",
+        "zh": "Windows 域发现优先使用主 AD 域",
+        "ru": "Windows предпочитает основной домен AD при его поиске"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "When AD discovery is requested, the Windows socket implementation tries WinPrimaryAdDomainName before DNS suffix fallback.",
+        "fr": "Si la découverte AD est demandée, le code socket Windows essaie WinPrimaryAdDomainName avant le suffixe DNS.",
+        "zh": "请求 AD 发现时，Windows 套接字实现先调用 WinPrimaryAdDomainName，再回退到 DNS 后缀。",
+        "ru": "При запросе обнаружения AD сокетный код Windows вызывает WinPrimaryAdDomainName до поиска суффикса DNS."
+      },
+      "impact": {
+        "en": "Delphi and FPC services doing AD discovery on Windows may receive the joined domain instead of the configured DNS suffix.",
+        "fr": "Sous Windows, les services Delphi et FPC peuvent obtenir le domaine joint plutôt que le suffixe DNS configuré.",
+        "zh": "Windows 上的 Delphi 和 FPC 服务可能收到已加入的域，而不是配置的 DNS 后缀。",
+        "ru": "Сервисы Delphi и FPC в Windows могут получить домен членства вместо настроенного суффикса DNS."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.sock"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "c5f78dae3f168d2e9a5183acf23688d63f65f355",
+      "headline": {
+        "en": "Oracle binding code uses an explicit pointer conversion",
+        "fr": "Le binding Oracle explicite une conversion de pointeur",
+        "zh": "Oracle 绑定代码显式转换指针",
+        "ru": "Привязка Oracle явно преобразует указатель"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "TSqlDBOracleStatement.ExecutePrepared casts via pointer before subtracting SizeOf(integer).",
+        "fr": "TSqlDBOracleStatement.ExecutePrepared passe par pointer avant de soustraire SizeOf(integer).",
+        "zh": "TSqlDBOracleStatement.ExecutePrepared 在减去 SizeOf(integer) 前先转换为 pointer。",
+        "ru": "TSqlDBOracleStatement.ExecutePrepared преобразует значение через pointer перед вычитанием SizeOf(integer)."
+      },
+      "impact": {
+        "en": "This addresses a Delphi warning without changing the address calculation.",
+        "fr": "Le changement corrige un avertissement Delphi sans modifier le calcul de l’adresse.",
+        "zh": "修正 Delphi 编译警告，不改变地址计算。",
+        "ru": "Устраняется предупреждение Delphi без изменения расчёта адреса."
+      },
+      "action": "none",
+      "units": [
+        "mormot.db.sql.oracle"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "778c12904b14c5c06b97cddfe081138d952c8eee",
+      "headline": {
+        "en": "Windows gains helpers for primary domain information",
+        "fr": "Windows gagne des fonctions pour interroger le domaine principal",
+        "zh": "Windows 新增主域信息查询函数",
+        "ru": "В Windows появились функции запроса основного домена"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "WinPrimaryDomainInfo and WinPrimaryAdDomainName expose domain role and DNS-name information from the Windows DS role API.",
+        "fr": "WinPrimaryDomainInfo et WinPrimaryAdDomainName interrogent l’API de rôle DS de Windows pour le rôle et le nom DNS.",
+        "zh": "WinPrimaryDomainInfo 和 WinPrimaryAdDomainName 通过 Windows DS 角色 API 提供域角色及 DNS 名称。",
+        "ru": "WinPrimaryDomainInfo и WinPrimaryAdDomainName получают роль домена и имя DNS через API ролей DS Windows."
+      },
+      "impact": {
+        "en": "Delphi and FPC backends on Windows can query the primary domain without inferring it from DNS settings.",
+        "fr": "Sous Windows, Delphi et FPC peuvent interroger le domaine sans le déduire de la configuration DNS.",
+        "zh": "Windows 上的 Delphi 和 FPC 后端可直接查询主域，无需从 DNS 配置推断。",
+        "ru": "Серверы Delphi и FPC в Windows могут узнать основной домен без вывода по настройкам DNS."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.os.security"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "WinPrimaryDomainInfo",
+          "change": "added"
+        },
+        {
+          "symbol": "WinPrimaryAdDomainName",
+          "change": "added"
+        },
+        {
+          "symbol": "TWinDomainInfo",
+          "change": "added"
+        },
+        {
+          "symbol": "TWinDomainRole",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "31b2c75675acccde8677c222fa320c699e0d7772",
+      "headline": {
+        "en": "The pending-read queue clears flags at consumption",
+        "fr": "La file des lectures efface les indicateurs à la consommation",
+        "zh": "待读队列在消费事件时清除标志",
+        "ru": "Очередь чтения сбрасывает флаг при извлечении события"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TPollReadSockets.UnsetPending clears pending state when its queue item is consumed; ProcessRead separates queue ownership from execution locking.",
+        "fr": "TPollReadSockets.UnsetPending efface l’état à la consommation ; ProcessRead distingue la file du verrou d’exécution.",
+        "zh": "TPollReadSockets.UnsetPending 在消费队列项时清理状态；ProcessRead 将队列所有权与执行锁分离。",
+        "ru": "TPollReadSockets.UnsetPending сбрасывает флаг при извлечении; ProcessRead отделяет очередь от блокировки исполнения."
+      },
+      "impact": {
+        "en": "Socket-polling Delphi and FPC servers no longer couple consumed readiness to successfully taking the execution lock.",
+        "fr": "Dans les serveurs Delphi et FPC avec polling, la consommation de la notification ne dépend plus de la prise du verrou d’exécution.",
+        "zh": "在使用套接字轮询的 Delphi 和 FPC 服务器中，消费就绪事件不再依赖成功取得执行锁。",
+        "ru": "На серверах Delphi и FPC с опросом сокетов извлечение готовности больше не зависит от получения блокировки."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "f3a2100d4eb4fc7fd88b191ff0716abd9bfcb939",
+      "headline": {
+        "en": "X.509 callers handle missing public keys explicitly",
+        "fr": "X.509 traite explicitement l’absence de clé publique",
+        "zh": "X.509 调用路径显式处理公钥不可用",
+        "ru": "X.509 явно обрабатывает отсутствие открытого ключа"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "CSR, CRL and certificate verification paths check TX509.PublicKey before use instead of assuming it exists.",
+        "fr": "La vérification des CSR, CRL et certificats contrôle TX509.PublicKey avant de l’utiliser.",
+        "zh": "CSR、CRL 和证书验证路径在使用前检查 TX509.PublicKey，而不是假定公钥存在。",
+        "ru": "Проверка CSR, CRL и сертификатов убеждается, что TX509.PublicKey доступен."
+      },
+      "impact": {
+        "en": "Delphi and FPC setups lacking a registered key implementation can report verification failure rather than dereferencing a missing key.",
+        "fr": "Sous Delphi et FPC, l’absence d’implémentation de clé peut être signalée comme un échec au lieu d’un déréférencement nul.",
+        "zh": "Delphi 和 FPC 环境缺少已注册的密钥实现时，可返回验证失败而不是解引用空公钥。",
+        "ru": "Если в Delphi или FPC нет реализации ключа, проверка может вернуть ошибку без разыменования пустого ключа."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "e7536431f54fc809fe5207f1524e2ef7fd9949ce",
+      "headline": {
+        "en": "One-shot relay reads receive special handling in the poller",
+        "fr": "Le poller traite à part la lecture unique du relais",
+        "zh": "轮询器单独处理一次性中继读取通知",
+        "ru": "Опрос сокетов отдельно учитывает одноразовые чтения ретрансляции"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TPollReadSockets.UnsetPending checks the connection handle and allows active relays through the one-shot read path.",
+        "fr": "TPollReadSockets.UnsetPending contrôle le handle et laisse passer les relais actifs dans le chemin de lecture unique.",
+        "zh": "TPollReadSockets.UnsetPending 检查连接句柄，并允许活动中继通过一次性读取路径。",
+        "ru": "TPollReadSockets.UnsetPending проверяет дескриптор и пропускает активную ретрансляцию по одноразовому пути."
+      },
+      "impact": {
+        "en": "Async relay deployments benefit from keeping a consumed one-shot notification from being discarded due to lock ownership.",
+        "fr": "Un relais asynchrone évite de perdre une notification unique déjà consommée à cause de la possession du verrou.",
+        "zh": "异步中继可避免因锁归属而丢弃已消费的一次性就绪通知。",
+        "ru": "Уже снятое одноразовое уведомление не теряется лишь из-за владения блокировкой."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "552fe1f794bb496197ab05d95a534da88eeaf896",
+      "headline": {
+        "en": "Delphi ANSI conversion follows the effective RTL code page",
+        "fr": "La conversion ANSI Delphi suit la page effective de la RTL",
+        "zh": "Delphi ANSI 转换遵循 RTL 的有效代码页",
+        "ru": "Преобразование ANSI в Delphi учитывает кодовую страницу RTL"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "Code-page detection reads DefaultSystemCodePage, falling back to GetACP on Delphi Windows for CP_ACP.",
+        "fr": "La détection lit DefaultSystemCodePage et utilise GetACP sous Delphi Windows si elle vaut CP_ACP.",
+        "zh": "代码页检测读取 DefaultSystemCodePage；在 Delphi Windows 上若为 CP_ACP，则调用 GetACP。",
+        "ru": "Определение читает DefaultSystemCodePage и вызывает GetACP в Delphi Windows при CP_ACP."
+      },
+      "impact": {
+        "en": "Review legacy AnsiString input if your Delphi backend overrides the RTL setting; explicit encodings should still be specified.",
+        "fr": "Vérifiez les entrées AnsiString historiques si votre backend Delphi modifie ce réglage ; préférez indiquer l’encodage.",
+        "zh": "若 Delphi 后端覆盖 RTL 设置，请检查旧式 AnsiString 输入；仍建议明确指定编码。",
+        "ru": "Если сервер Delphi переопределяет RTL, проверьте старые входы AnsiString; кодировку лучше задавать явно."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.os"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "Unicode_CodePage",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "c03ad2901726e8d23d803967748e9141d0f6c0a8",
+      "headline": {
+        "en": "Delphi Windows ARM joins the GetACP code path",
+        "fr": "Delphi Windows ARM rejoint le chemin GetACP",
+        "zh": "Delphi Windows ARM 纳入 GetACP 路径",
+        "ru": "Delphi Windows ARM переходит на GetACP"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "The compiler guard broadens from Intel Delphi Windows to WINDELPHI; Delphi POSIX gains code-page assertions.",
+        "fr": "La condition passe de Delphi Windows Intel à WINDELPHI ; le test Delphi POSIX vérifie la page de codes.",
+        "zh": "编译条件从 Intel Delphi Windows 扩展至 WINDELPHI，并增加 Delphi POSIX 代码页断言。",
+        "ru": "Условие компиляции расширено с Intel Delphi Windows до WINDELPHI; для Delphi POSIX добавлены проверки."
+      },
+      "impact": {
+        "en": "At this revision plain AnsiString on Delphi Windows ARM gets the Windows ANSI code page like Intel targets.",
+        "fr": "À cette révision, AnsiString sous Delphi Windows ARM utilise la page ANSI de Windows comme sur Intel.",
+        "zh": "在此提交中，Delphi Windows ARM 的普通 AnsiString 与 Intel 目标一样使用 Windows ANSI 代码页。",
+        "ru": "На этой ревизии обычный AnsiString в Delphi Windows ARM использует страницу ANSI Windows, как на Intel."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.os",
+        "test.core.base"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "2c283fcc58dfb9aa7986adab535164553c964a6d",
+      "headline": {
+        "en": "Delphi POSIX uses the RTL default for plain AnsiString",
+        "fr": "Delphi POSIX suit le réglage RTL pour AnsiString",
+        "zh": "Delphi POSIX 的普通 AnsiString 使用 RTL 默认代码页",
+        "ru": "Delphi POSIX берёт кодировку AnsiString из RTL"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The system code-page routine leaves GetACP on Delphi Windows Intel and returns DefaultSystemCodePage elsewhere at this revision.",
+        "fr": "Cette révision conserve GetACP pour Delphi Windows Intel et retourne DefaultSystemCodePage ailleurs.",
+        "zh": "在此提交中，代码页例程在 Delphi Windows Intel 上保留 GetACP，其他目标使用 DefaultSystemCodePage。",
+        "ru": "Эта ревизия оставляет GetACP для Delphi Windows Intel, а в остальных случаях берёт DefaultSystemCodePage."
+      },
+      "impact": {
+        "en": "Delphi POSIX code now interprets plain AnsiString using its RTL code page instead of assuming a fixed encoding.",
+        "fr": "Delphi POSIX interprète AnsiString selon la page de codes de sa RTL, sans supposer un encodage fixe.",
+        "zh": "Delphi POSIX 根据 RTL 代码页解释普通 AnsiString，不再假定固定编码。",
+        "ru": "В Delphi POSIX обычный AnsiString интерпретируется по странице RTL без фиксированного предположения о кодировке."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.os"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "911103e23edf33cb6062c53dddbb3a4b22c013cd",
+      "headline": {
+        "en": "Async flag constants are visible for Delphi ARM inlining",
+        "fr": "Les constantes asynchrones sont visibles pour l’inlining Delphi ARM",
+        "zh": "异步标志常量对 Delphi ARM 内联可见",
+        "ru": "Асинхронные флаги видны для встраивания в Delphi ARM"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "ASYNC_CAS_FLAGS moves to the unit interface on non-Intel targets; TSqlRequest.ExecuteJson also clears the supplied count at entry.",
+        "fr": "ASYNC_CAS_FLAGS passe dans l’interface de l’unité sur les cibles non Intel ; TSqlRequest.ExecuteJson initialise aussi le compteur fourni.",
+        "zh": "非 Intel 目标上的 ASYNC_CAS_FLAGS 移到单元接口；TSqlRequest.ExecuteJson 也在入口处清零传入的计数。",
+        "ru": "ASYNC_CAS_FLAGS перенесён в интерфейс модуля для не-Intel; TSqlRequest.ExecuteJson обнуляет переданный счётчик."
+      },
+      "impact": {
+        "en": "This removes an inlining visibility issue for Delphi ARM and initializes the SQLite result count for callers.",
+        "fr": "Cela corrige un problème de visibilité pour l’inlining Delphi ARM et initialise le compteur SQLite.",
+        "zh": "这一改动解决 Delphi ARM 内联的可见性问题，并初始化 SQLite 结果计数。",
+        "ru": "Это устраняет проблему видимости при встраивании в Delphi ARM и инициализирует счётчик SQLite."
+      },
+      "action": "none",
+      "units": [
+        "mormot.db.raw.sqlite3",
+        "mormot.net.async"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "84c5dea2a0ced8e7e25f10458d3e87288e6d50c3",
+      "headline": {
+        "en": "SQLite query-plan counting uses the correct integer width",
+        "fr": "Le compteur du plan SQLite utilise la bonne taille d’entier",
+        "zh": "SQLite 查询计划计数使用正确的整数位宽",
+        "ru": "Счётчик плана SQLite имеет правильную разрядность"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The SQLite query-plan path initializes its row counter and uses PtrInt to match the type written through the result-count pointer.",
+        "fr": "Le chemin du plan SQLite initialise son compteur et utilise PtrInt, le type écrit via le pointeur de résultat.",
+        "zh": "查询计划路径初始化行计数，并用 PtrInt 匹配通过结果计数指针写入的类型。",
+        "ru": "Код плана SQLite инициализирует счётчик и использует PtrInt, совпадающий с типом записи через указатель результата."
+      },
+      "impact": {
+        "en": "This removes a counter-width mismatch that could crash Delphi or FPC services on 64-bit targets.",
+        "fr": "Cette correction élimine une différence de taille susceptible de faire planter les services Delphi ou FPC 64 bits.",
+        "zh": "消除可能导致 64 位 Delphi 或 FPC 服务崩溃的计数器位宽不匹配。",
+        "ru": "Устраняется несовпадение разрядности, которое могло аварийно завершить 64-разрядный сервис Delphi или FPC."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Take the corrected build if DirectExplainQueryPlan is used on a 64-bit target; regression-test the returned plan.",
+        "fr": "Si vous utilisez DirectExplainQueryPlan en 64 bits, adoptez le correctif et testez le plan retourné.",
+        "zh": "若在 64 位目标调用 DirectExplainQueryPlan，请采用修正版本并回归测试返回的查询计划。",
+        "ru": "При использовании DirectExplainQueryPlan на 64-разрядной цели обновитесь и проверьте возвращаемый план."
+      },
+      "units": [
+        "mormot.db.raw.sqlite3",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "dbefc28fef064e977f99ee1d2fdf508732f89ec3",
+      "headline": {
+        "en": "Optimized Delphi Linux interface stubs use a typed entry point",
+        "fr": "Les stubs d’interface Delphi Linux utilisent une entrée typée",
+        "zh": "优化的 Delphi Linux 接口桩使用有类型的入口",
+        "ru": "Оптимизированные заглушки Delphi Linux используют типизированный вход"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "On Linux x64 dofakecall becomes a typed cdecl function that calls FakeCall with explicit instance and stack arguments.",
+        "fr": "Sous Linux x64, dofakecall devient une fonction cdecl typée qui transmet explicitement l’instance et la pile à FakeCall.",
+        "zh": "Linux x64 上 dofakecall 改为有类型的 cdecl 函数，显式将实例和栈传给 FakeCall。",
+        "ru": "На Linux x64 dofakecall стал типизированной функцией cdecl и явно передаёт экземпляр и стек в FakeCall."
+      },
+      "impact": {
+        "en": "Delphi Linux x64 services using fake interfaces should retest optimized builds; the external FPC alias is retained.",
+        "fr": "Retestez les builds optimisés des services Delphi Linux x64 utilisant des interfaces simulées ; l’alias externe FPC est conservé.",
+        "zh": "使用模拟接口的 Delphi Linux x64 服务应重测优化构建；保留 FPC 外部别名。",
+        "ru": "Проверьте оптимизированные сборки Delphi Linux x64 с имитацией интерфейсов; внешний псевдоним FPC сохранён."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Rebuild and retest fake-interface calls with optimization enabled on Delphi Linux x64.",
+        "fr": "Recompilez sous Delphi Linux x64 avec optimisation et retestez les appels d’interfaces simulées.",
+        "zh": "在 Delphi Linux x64 上启用优化重新编译，并重测模拟接口调用。",
+        "ru": "Пересоберите с оптимизацией в Delphi Linux x64 и проверьте вызовы имитируемых интерфейсов."
+      },
+      "units": [
+        "mormot.core.interfaces"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "0253f0a97cb11c237be1f9d5a9020e0fe4ab80a8",
+      "headline": {
+        "en": "Pure-signature certificates must match the chosen factory",
+        "fr": "Les certificats à signature pure doivent correspondre à leur factory",
+        "zh": "纯签名证书必须匹配选定的工厂",
+        "ru": "Сертификаты с чистой подписью должны соответствовать фабрике"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TCryptCertX509.Load checks the subject key algorithm against its factory for EdDSA and ML-DSA, matching the OpenSSL factory policy.",
+        "fr": "TCryptCertX509.Load vérifie que l’algorithme de la clé sujet correspond à la factory pour EdDSA et ML-DSA, comme avec OpenSSL.",
+        "zh": "TCryptCertX509.Load 对 EdDSA 和 ML-DSA 检查主体密钥算法与工厂是否一致，与 OpenSSL 工厂策略相同。",
+        "ru": "TCryptCertX509.Load сверяет алгоритм ключа субъекта с фабрикой для EdDSA и ML-DSA, как в OpenSSL."
+      },
+      "impact": {
+        "en": "A Delphi or FPC application loading these keys must select the factory for the subject algorithm.",
+        "fr": "Sous Delphi et FPC, choisissez la factory de l’algorithme du sujet lors du chargement.",
+        "zh": "Delphi 或 FPC 应用加载这些密钥时，应选择主体算法对应的工厂。",
+        "ru": "Приложению Delphi или FPC нужна фабрика алгоритма ключа субъекта."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "2d996c3b7115e85dda8b815868af06493cc045b5",
+      "headline": {
+        "en": "Missing X.509 algorithm registrations fail cleanly",
+        "fr": "X.509 gère proprement les algorithmes non enregistrés",
+        "zh": "X.509 在算法未注册时正常返回失败",
+        "ru": "X.509 явно обрабатывает отсутствие регистрации алгоритма"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TX509.PublicKey and X509Load check whether the needed factory is registered before accessing it.",
+        "fr": "TX509.PublicKey et X509Load vérifient que la factory nécessaire est enregistrée avant de l’utiliser.",
+        "zh": "TX509.PublicKey 和 X509Load 在访问相关工厂前先检查它是否已注册。",
+        "ru": "TX509.PublicKey и X509Load проверяют регистрацию фабрики перед обращением к ней."
+      },
+      "impact": {
+        "en": "Backends built without OpenSSL can encounter unsupported algorithms without calling an absent factory.",
+        "fr": "Un backend sans OpenSSL peut rencontrer un algorithme non pris en charge sans appeler une factory absente.",
+        "zh": "未启用 OpenSSL 的后端遇到不支持的算法时，不会调用缺失的工厂。",
+        "ru": "Сервер без OpenSSL не вызывает отсутствующую фабрику при встрече с неподдерживаемым алгоритмом."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "18ebf1f734366c9221d4d04c328cbb637e46fd36",
+      "headline": {
+        "en": "New X.509 serial numbers need no DER sign padding",
+        "fr": "Les nouveaux numéros de série X.509 n’ont pas besoin d’octet de signe DER",
+        "zh": "新 X.509 序列号无需 DER 符号填充",
+        "ru": "Новым серийным номерам X.509 не нужен знаковый байт DER"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "The internal generator limits the leading serial byte to $40..$7F, keeping the DER integer positive without a padding byte.",
+        "fr": "Le générateur place le premier octet entre $40 et $7F ; l’entier DER reste positif sans octet de remplissage.",
+        "zh": "内部生成器将序列号首字节限制在 $40 到 $7F，DER 整数为正且无需填充。",
+        "ru": "Генератор ограничивает первый байт диапазоном $40–$7F: целое DER положительно без заполнения."
+      },
+      "impact": {
+        "en": "Newly generated certificates change their serial representation; existing certificate bytes are not rewritten.",
+        "fr": "Les nouveaux certificats changent de représentation du numéro de série ; les anciens ne sont pas réécrits.",
+        "zh": "新生成证书的序列号表示发生变化，已有证书字节不会被改写。",
+        "ru": "Меняется формат номеров новых сертификатов; существующие байты не переписываются."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "6404143ec6df4ff8dda2b581a3a6d7e95d73973c",
+      "headline": {
+        "en": "Legacy mislabeled Ed25519 certificates now need reissuing",
+        "fr": "Les anciens certificats Ed25519 mal identifiés doivent être réémis",
+        "zh": "旧版标识错误的 Ed25519 证书必须重新签发",
+        "ru": "Старые сертификаты Ed25519 с неверным OID нужно перевыпустить"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "OidToXsa no longer accepts the X25519 signature identifier as Ed25519; the regression test expects old mislabeled certificates to fail loading.",
+        "fr": "OidToXsa n’accepte plus l’identifiant de signature X25519 comme Ed25519 ; le test attend un refus de chargement des anciens certificats concernés.",
+        "zh": "OidToXsa 不再将 X25519 签名标识解释为 Ed25519；回归测试要求拒绝加载受影响的旧证书。",
+        "ru": "OidToXsa больше не принимает идентификатор X25519 как подпись Ed25519; тест ожидает отказа загрузки старых сертификатов."
+      },
+      "impact": {
+        "en": "Delphi and FPC services using affected x509-eddsa-int certificates must reissue them before upgrading.",
+        "fr": "Les services Delphi et FPC utilisant ces certificats x509-eddsa-int doivent les réémettre avant la mise à jour.",
+        "zh": "使用这些 x509-eddsa-int 证书的 Delphi 和 FPC 服务必须在升级前重新签发。",
+        "ru": "Сервисам Delphi и FPC с такими сертификатами x509-eddsa-int нужно перевыпустить их до обновления."
+      },
+      "action": "migration-required",
+      "action_detail": {
+        "en": "Inventory old x509-eddsa-int certificates; reissue any using X25519 as the signature algorithm and test loading before upgrading.",
+        "fr": "Recensez les anciens certificats x509-eddsa-int ; réémettez ceux qui déclarent X25519 comme signature et testez le chargement avant la mise à jour.",
+        "zh": "盘点旧 x509-eddsa-int 证书；将以 X25519 标记签名算法的证书重新签发，并在升级前测试加载。",
+        "ru": "Проверьте старые x509-eddsa-int; перевыпустите сертификаты с X25519 в поле алгоритма подписи и проверьте загрузку до обновления."
+      },
+      "units": [
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "OidToXsa",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TX509.LoadFromPem",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "e2f6db90ae57083bba9801bfb0742bccb8aedcc9",
+      "headline": {
+        "en": "ML-KEM enters the OpenSSL-backed key factory catalog",
+        "fr": "ML-KEM rejoint le catalogue de clés OpenSSL",
+        "zh": "ML-KEM 加入 OpenSSL 密钥工厂目录",
+        "ru": "ML-KEM добавлен в каталог фабрик ключей OpenSSL"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TCryptKeyAlgo adds three ML-KEM key sizes, with Encapsulate and Decapsulate on public and private key interfaces. These are not signature algorithms.",
+        "fr": "TCryptKeyAlgo ajoute trois variantes ML-KEM ; les interfaces de clé proposent Encapsulate et Decapsulate. ML-KEM ne signe pas.",
+        "zh": "TCryptKeyAlgo 新增三种 ML-KEM 规格，公钥和私钥接口加入 Encapsulate 和 Decapsulate；它们不是签名算法。",
+        "ru": "TCryptKeyAlgo получает три варианта ML-KEM, а интерфейсы ключей — Encapsulate и Decapsulate. Это не алгоритмы подписи."
+      },
+      "impact": {
+        "en": "Delphi and FPC projects implementing the interfaces should rebuild and review their implementations; the ML-KEM backend needs OpenSSL 3.5+.",
+        "fr": "Les projets Delphi et FPC implémentant ces interfaces doivent recompiler et vérifier leurs classes ; ML-KEM nécessite OpenSSL 3.5+.",
+        "zh": "Delphi 和 FPC 项目若实现这些接口，应重编译并核对实现；ML-KEM 后端需要 OpenSSL 3.5+。",
+        "ru": "В Delphi и FPC пересоберите и проверьте свои реализации этих интерфейсов; для ML-KEM нужен OpenSSL 3.5+."
+      },
+      "action": "review",
+      "units": [
+        "mormot.crypt.factory",
+        "mormot.crypt.openssl",
+        "mormot.crypt.rsa",
+        "mormot.crypt.x509",
+        "mormot.lib.openssl11",
+        "test.core.crypt"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "TCryptKeyAlgo",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "ICryptPublicKey.Encapsulate",
+          "change": "added"
+        },
+        {
+          "symbol": "ICryptPrivateKey.Decapsulate",
+          "change": "added"
+        },
+        {
+          "symbol": "ICryptPrivateKey.Generate",
+          "change": "signature-changed",
+          "note": {
+            "en": "Adds a TCryptKeyAlgo overload for key-only algorithms.",
+            "fr": "Ajoute une surcharge TCryptKeyAlgo pour les algorithmes sans équivalent de signature.",
+            "zh": "新增面向仅密钥算法的 TCryptKeyAlgo 重载。",
+            "ru": "Добавлена перегрузка TCryptKeyAlgo для алгоритмов, работающих только с ключами."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "4be7cea3b6c34869fd25a9d4cecbaf4ed7c9f6ba",
+      "headline": {
+        "en": "Ed25519 certificate output uses its proper signature OID",
+        "fr": "La sortie des certificats Ed25519 utilise le bon OID de signature",
+        "zh": "Ed25519 证书输出使用正确的签名 OID",
+        "ru": "В Ed25519-сертификаты записывается правильный OID подписи"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The emitted Ed25519 signature identifier becomes 1.3.101.112; this intermediate commit still maps the old X25519 OID on input.",
+        "fr": "L’identifiant Ed25519 émis devient 1.3.101.112 ; ce commit intermédiaire accepte encore l’ancien OID X25519 en entrée.",
+        "zh": "输出的 Ed25519 签名标识改为 1.3.101.112；此中间提交仍接受旧 X25519 OID 输入。",
+        "ru": "Новый идентификатор Ed25519 — 1.3.101.112; эта промежуточная ревизия ещё принимает старый OID X25519 на входе."
+      },
+      "impact": {
+        "en": "Native/OpenSSL certificate interchange now uses the standard identifier; legacy acceptance is removed later in this batch.",
+        "fr": "Les certificats natifs et OpenSSL partagent l’identifiant standard ; la tolérance d’entrée disparaît ensuite dans ce lot.",
+        "zh": "原生实现和 OpenSSL 可使用标准标识交换证书；本批次后续提交移除兼容读取。",
+        "ru": "Нативный код и OpenSSL используют стандартный идентификатор; далее совместимость на входе убрана."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.os.security",
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "6089bb4f315681007f8a77820c5c4de6d1a356ae",
+      "headline": {
+        "en": "Internal X.509 recognizes ML-DSA certificate algorithms",
+        "fr": "X.509 interne reconnaît les algorithmes de certificat ML-DSA",
+        "zh": "内部 X.509 识别 ML-DSA 证书算法",
+        "ru": "Внутренний X.509 распознаёт алгоритмы сертификатов ML-DSA"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The certificate unit adds ML-DSA-44, -65 and -87 identifiers to its signature and public-key tables and routes registered implementations.",
+        "fr": "L’unité ajoute les identifiants ML-DSA-44, -65 et -87 aux tables de signatures et de clés publiques et utilise les implémentations enregistrées.",
+        "zh": "证书单元在签名和公钥表中加入 ML-DSA-44、-65 和 -87 标识，并使用已注册实现。",
+        "ru": "В таблицы подписей и открытых ключей добавлены ML-DSA-44, -65 и -87 с использованием зарегистрированных реализаций."
+      },
+      "impact": {
+        "en": "Delphi and FPC consumers of internal X.509 need OpenSSL 3.5+ for the corresponding cryptographic operations.",
+        "fr": "Sous Delphi et FPC, les opérations cryptographiques correspondantes requièrent OpenSSL 3.5+.",
+        "zh": "Delphi 和 FPC 的内部 X.509 调用方执行相应密码操作时需要 OpenSSL 3.5+。",
+        "ru": "Для соответствующих криптоопераций внутреннего X.509 в Delphi и FPC нужен OpenSSL 3.5+."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TXSignatureAlgorithm",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TXPublicKeyAlgorithm",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "44e416bdafffcce4a82088eec4d93d7c48e51558",
+      "headline": {
+        "en": "The initial OpenSSL KEM API used a standalone catalog",
+        "fr": "La première API KEM OpenSSL avait un catalogue séparé",
+        "zh": "最初的 OpenSSL KEM API 使用独立目录",
+        "ru": "Первый API KEM для OpenSSL имел отдельный каталог"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "This branch commit introduced TCryptKem and Kem for raw-key encapsulation; the edition head instead exposes ML-KEM through the shared key factories.",
+        "fr": "Ce commit de branche introduisait TCryptKem et Kem pour les clés brutes ; la tête de l’édition expose ML-KEM via les factories communes.",
+        "zh": "这个分支提交引入 TCryptKem 和 Kem 处理原始密钥封装；本期头版本改用通用密钥工厂提供 ML-KEM。",
+        "ru": "В этой ветке были добавлены TCryptKem и Kem для сырых ключей; итоговая ревизия предоставляет ML-KEM через общие фабрики ключей."
+      },
+      "impact": {
+        "en": "Do not build Delphi or FPC integrations on this intermediate standalone interface; use the key factory API present at the edition head.",
+        "fr": "N’intégrez pas cette interface intermédiaire dans Delphi ou FPC ; utilisez l’API des factories de clés de la tête de l’édition.",
+        "zh": "不要在 Delphi 或 FPC 中接入这一过渡接口；请使用本期头版本的密钥工厂 API。",
+        "ru": "Не используйте промежуточный отдельный интерфейс в Delphi и FPC; используйте фабрики ключей итоговой версии."
+      },
+      "action": "none",
+      "units": [
+        "mormot.crypt.factory",
+        "mormot.crypt.openssl",
+        "mormot.lib.openssl11",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TCryptKem",
+          "change": "added"
+        },
+        {
+          "symbol": "Kem",
+          "change": "added"
+        }
+      ]
+    }
+  ],
+  "notes": {
+    "en": "Covers 50 non-merge commits out of 61. This is a source review, not a Delphi or FPC runtime or build verification.",
+    "fr": "Analyse de 50 commits hors fusion sur 61. Il s’agit d’une revue du code, sans compilation ni exécution sous Delphi ou FPC.",
+    "zh": "覆盖 61 个提交中的 50 个非合并提交。这是源码审查，未进行 Delphi 或 FPC 编译或运行验证。",
+    "ru": "Обзор охватывает 50 из 61 коммита, не являющихся слияниями. Это проверка кода без сборки и запуска в Delphi или FPC."
+  }
+}
