@@ -1,0 +1,1539 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-08",
+  "edition_title": {
+    "en": "Async proxy gains WebSockets as routing and input checks change",
+    "fr": "Le proxy asynchrone gagne WebSocket et revoit ses règles de routage",
+    "zh": "异步代理支持 WebSocket，并更新路由及输入检查",
+    "ru": "Асинхронный прокси получил WebSocket и новые правила маршрутизации"
+  },
+  "intro": {
+    "en": "The async reverse proxy gains chunked streaming and WebSocket upgrades, while WAPT route files move to ordered path patterns. HTTP and WebSocket input checks tighten, and Zeos invalidates prepared statement caches before reconnecting. Delphi and FPC services also need to account for subject-key selection when loading mixed X.509 chains.",
+    "fr": "Le proxy inverse asynchrone relaie les corps en chunks et les montées WebSocket ; les fichiers WAPT passent aux motifs de chemin ordonnés. Les contrôles HTTP et WebSocket se renforcent, et Zeos invalide les requêtes préparées avant reconnexion. Sous Delphi et FPC, les chaînes X.509 mixtes sont désormais chargées selon la clé du sujet.",
+    "zh": "异步反向代理支持分块流式传输和 WebSocket 升级，WAPT 路由改用有序路径模式。HTTP 与 WebSocket 加强输入检查，Zeos 在重连前清理预编译语句缓存。Delphi 和 FPC 服务还需注意：加载混合 X.509 证书链时，算法选择依据主体密钥。",
+    "ru": "Асинхронный обратный прокси передаёт chunked-потоки и поддерживает WebSocket, а WAPT переходит на упорядоченные шаблоны путей. Усилены проверки ввода HTTP и WebSocket; Zeos сбрасывает кеш запросов перед переподключением. При загрузке смешанных цепочек X.509 в Delphi и FPC алгоритм теперь определяется ключом субъекта."
+  },
+  "tldr": {
+    "en": [
+      "Async proxy adds chunked streaming and WebSocket upgrades; final Path rules are first-match.",
+      "RejectCsv checks decoded paths, cookie lookup rejects ambiguity, and WebSocket limits cover complete fragmented messages.",
+      "Zeos clears stale prepared statements before reconnecting.",
+      "X.509 factory selection follows the subject key; Windows CNG can provide ML-DSA and ML-KEM on supported systems."
+    ],
+    "fr": [
+      "Le proxy relaie les chunks et WebSocket ; les règles Path s’appliquent dans l’ordre.",
+      "RejectCsv contrôle les chemins décodés, les cookies ambigus sont rejetés et la limite WebSocket couvre le message fragmenté entier.",
+      "Zeos écarte les requêtes préparées périmées avant reconnexion.",
+      "X.509 choisit selon la clé du sujet ; CNG fournit ML-DSA et ML-KEM sur les systèmes compatibles."
+    ],
+    "zh": [
+      "异步代理支持分块流及 WebSocket 升级；最终 Path 规则按首个匹配处理。",
+      "RejectCsv 检查解码路径，Cookie 查询拒绝歧义，WebSocket 限制覆盖整条分片消息。",
+      "Zeos 在重连前清理失效的预编译语句。",
+      "X.509 工厂选择依据主体密钥；受支持的 Windows CNG 可提供 ML-DSA 和 ML-KEM。"
+    ],
+    "ru": [
+      "Прокси поддерживает chunked и WebSocket; правила Path срабатывают по первому совпадению.",
+      "RejectCsv проверяет декодированные пути, неоднозначные cookie отклоняются, лимит WebSocket охватывает всё сообщение.",
+      "Zeos сбрасывает устаревшие подготовленные запросы перед переподключением.",
+      "Фабрика X.509 выбирается по ключу субъекта; CNG может предоставлять ML-DSA и ML-KEM."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Stage the edition head, 2.4.18579, rather than intermediate proxy builds. Migrate route definitions first, verify deny rules and cookie handling, then test WebSocket traffic, Zeos reconnection and mixed X.509 chains as applicable. The raw payload lists no later superseding fixes.",
+    "fr": "Testez la tête de l’édition, 2.4.18579, plutôt que les builds intermédiaires du proxy. Migrez les routes, vérifiez les refus et les cookies, puis testez selon votre usage WebSocket, reconnexion Zeos et chaînes X.509 mixtes. Les données brutes ne signalent aucun correctif de remplacement ultérieur.",
+    "zh": "请在预发布环境使用本期头版本 2.4.18579，不要停在代理的中间版本。先迁移路由，再核对拒绝规则和 Cookie，按需测试 WebSocket、Zeos 重连及混合 X.509 链。原始数据未标记后续替代修复。",
+    "ru": "На стенде используйте итоговую ревизию 2.4.18579, а не промежуточные сборки прокси. Сначала перенесите маршруты, проверьте запреты и cookie, затем при необходимости WebSocket, переподключение Zeos и смешанные цепочки X.509. В исходных данных нет сведений о последующих исправлениях."
+  },
+  "notes": {
+    "en": "This is a source review of all 38 non-merge commits, not a Delphi or FPC build or runtime test.",
+    "fr": "Revue du code des 38 commits hors fusion, sans compilation ni exécution sous Delphi ou FPC.",
+    "zh": "这是全部 38 个非合并提交的源码审查，未进行 Delphi 或 FPC 编译或运行测试。",
+    "ru": "Проверен код всех 38 коммитов без слияний; сборка и запуск в Delphi/FPC не выполнялись."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "Async reverse proxy",
+        "fr": "Proxy inverse asynchrone",
+        "zh": "异步反向代理",
+        "ru": "Асинхронный обратный прокси"
+      },
+      "summary": {
+        "en": "Chunked streaming and WebSocket upgrades extend the async proxy. The final JSON configuration uses ordered Path patterns; generic RTTI names stay native unless the application changes them.",
+        "fr": "Le proxy asynchrone relaie les réponses chunked et les montées WebSocket. La configuration finale utilise des motifs Path ordonnés et conserve les noms RTTI natifs sauf choix applicatif.",
+        "zh": "异步代理扩展了分块流式传输和 WebSocket 升级。最终 JSON 使用有序 Path 模式，通用 RTTI 保留原生命名，除非应用主动修改。",
+        "ru": "Асинхронный прокси передаёт chunked-ответы и переключается на WebSocket. Итоговый JSON использует порядок Path, а имена RTTI сохраняются без явной настройки."
+      },
+      "shas": [
+        "25bbfd14e18258a8bd145682c546a4da36802f15",
+        "094b48fd3fa2057968edd1a3e496de77557fb811",
+        "2e6f7e18e2fb61c26a05a4dfd1c9e309250bc7cf",
+        "2f0f140018648e6e56e3446568a666d594057c43",
+        "b1b9391161d9630982950671e0a8fa3aa1c83306",
+        "3dac9450703a070cbdb21967793c83003edb1f45"
+      ]
+    },
+    {
+      "title": {
+        "en": "Statement lifetime after reconnect",
+        "fr": "Durée de vie des requêtes après reconnexion",
+        "zh": "重连后的语句生命周期",
+        "ru": "Срок жизни запросов после переподключения"
+      },
+      "summary": {
+        "en": "The cache drops ownership of statements from a lost connection. The Zeos follow-up clears stale entries before reconnect and secures ownership at cache publication.",
+        "fr": "Le cache libère ses références après une perte de connexion. Le suivi Zeos invalide les entrées avant reconnexion et sécurise leur publication dans le cache.",
+        "zh": "连接丢失后缓存释放其语句引用。Zeos 后续修正在重连前清理旧语句，并保证语句发布到缓存时的引用所有权。",
+        "ru": "Кеш освобождает ссылки после потери связи. Доработка Zeos очищает его перед переподключением и удерживает ссылку при публикации запроса."
+      },
+      "shas": [
+        "454ec1f9eb1810307a087741cbddd753a0554a67",
+        "4abff45b69c591c8cd24e6cca2f9076c2f293c20"
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "sha": "3dac9450703a070cbdb21967793c83003edb1f45",
+      "headline": {
+        "en": "Generic proxy JSON keeps native RTTI names",
+        "fr": "Le JSON du proxy générique conserve les noms RTTI natifs",
+        "zh": "通用代理 JSON 保留原生 RTTI 名称",
+        "ru": "JSON общего прокси сохраняет имена RTTI"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The proxy unit stops registering scKebabCase globally; waptproxy explicitly applies it to its routes and nested settings.",
+        "fr": "Le proxy cesse d’enregistrer scKebabCase globalement ; waptproxy l’applique explicitement à ses routes et paramètres imbriqués.",
+        "zh": "代理单元不再全局注册 scKebabCase；waptproxy 显式将其应用于自身路由及嵌套设置。",
+        "ru": "Модуль прокси больше не регистрирует scKebabCase глобально; waptproxy применяет его к своим маршрутам и вложенным настройкам."
+      },
+      "impact": {
+        "en": "Generic Delphi/FPC hosts using the prior kebab-case convention should explicitly initialize it or update their JSON.",
+        "fr": "Sous Delphi/FPC, initialisez explicitement cette convention ou adaptez le JSON qui en dépend.",
+        "zh": "依赖旧命名约定的 Delphi/FPC 应用应显式设置该约定或更新 JSON。",
+        "ru": "Приложения Delphi/FPC, полагающиеся на прежние имена, должны явно задать соглашение или обновить JSON."
+      },
+      "action": "review",
+      "units": [
+        "waptproxy",
+        "mormot.core.rtti",
+        "mormot.net.proxy",
+        "test.core.data",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServerSettings.AddFromFile",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TRttiCustomProps.NameChangeCase",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "b1b9391161d9630982950671e0a8fa3aa1c83306",
+      "headline": {
+        "en": "Proxy configurations move to ordered Path rules",
+        "fr": "La configuration du proxy passe aux règles Path ordonnées",
+        "zh": "代理配置改用有序 Path 规则",
+        "ru": "Конфигурация прокси переходит на упорядоченные правила Path"
+      },
+      "category": "breaking",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyUrlSettings replaces the intermediate location properties with Path and StripPrefix, and renames AsyncProxy to ReverseProxy. First matching Path wins in declaration order.",
+        "fr": "THttpProxyUrlSettings remplace les propriétés de routage intermédiaires par Path et StripPrefix et renomme AsyncProxy en ReverseProxy. Le premier Path correspondant l’emporte.",
+        "zh": "THttpProxyUrlSettings 用 Path 和 StripPrefix 取代中间版本的位置属性，并将 AsyncProxy 改名为 ReverseProxy。按声明顺序采用首个匹配 Path。",
+        "ru": "THttpProxyUrlSettings заменяет промежуточные свойства на Path и StripPrefix и переименовывает AsyncProxy в ReverseProxy. Выигрывает первое совпадение Path."
+      },
+      "impact": {
+        "en": "Delphi/FPC applications using the earlier properties or old WAPT route syntax must update their configuration.",
+        "fr": "Les applications Delphi/FPC utilisant les anciennes propriétés ou la syntaxe WAPT doivent adapter leur configuration.",
+        "zh": "采用旧属性或旧 WAPT 路由语法的 Delphi/FPC 应用必须更新配置。",
+        "ru": "Приложения Delphi/FPC со старыми свойствами или форматом WAPT должны обновить конфигурацию."
+      },
+      "action": "migration-required",
+      "action_detail": {
+        "en": "Replace AsyncProxy with ReverseProxy. Rewrite location modes as ordered Path patterns and configure StripPrefix only when the upstream or local files require it.",
+        "fr": "Remplacez AsyncProxy par ReverseProxy. Convertissez les anciens modes en motifs Path ordonnés et n’utilisez StripPrefix que si l’origine ou les fichiers locaux l’exigent.",
+        "zh": "将 AsyncProxy 改为 ReverseProxy，把旧匹配模式改成有序 Path 模式；仅在源站或本地文件需要时设置 StripPrefix。",
+        "ru": "Замените AsyncProxy на ReverseProxy. Переведите режимы в упорядоченные шаблоны Path и задавайте StripPrefix только при необходимости."
+      },
+      "units": [
+        "waptproxy",
+        "mormot.net.proxy",
+        "test.core.data",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.Path",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.StripPrefix",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.AsyncProxy",
+          "change": "renamed",
+          "note": {
+            "en": "Use ReverseProxy.",
+            "fr": "Utilisez ReverseProxy.",
+            "zh": "改用 ReverseProxy。",
+            "ru": "Используйте ReverseProxy."
+          }
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.LocationMatch",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.LocationPatterns",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.LocationOrder",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.StaticRoot",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.PreservePath",
+          "change": "removed"
+        }
+      ]
+    },
+    {
+      "sha": "ba20d21b687a9d13d898ac7d66f6eb5800788e1f",
+      "headline": {
+        "en": "WAPT example adds a configuration guide",
+        "fr": "L’exemple WAPT ajoute un guide de configuration",
+        "zh": "WAPT 示例新增配置指南",
+        "ru": "В примере WAPT появилось руководство по настройке"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "The sample documentation explains command-line startup, JSON route settings and TLS client certificate handling.",
+        "fr": "Le guide décrit le lancement, les routes JSON et la gestion des certificats clients TLS.",
+        "zh": "文档说明启动命令、JSON 路由设置和 TLS 客户端证书处理。",
+        "ru": "Описаны запуск из командной строки, маршруты JSON и клиентские сертификаты TLS."
+      },
+      "impact": {
+        "en": "No framework or production application API changes.",
+        "fr": "Aucune modification de l’API du framework ou des applications.",
+        "zh": "框架或生产应用 API 无变化。",
+        "ru": "API фреймворка и работающих приложений не меняется."
+      },
+      "action": "none",
+      "units": [],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "30a4761c5c3ca609d7af3e4f357367c0b8b7e733",
+      "headline": {
+        "en": "WAPT documentation adds a six-route example",
+        "fr": "La documentation WAPT ajoute un exemple à six routes",
+        "zh": "WAPT 文档新增六条路由的示例",
+        "ru": "В документации WAPT появился пример из шести маршрутов"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "The README and sample JSON give a runnable starting configuration for a WAPT HTTPS frontend.",
+        "fr": "Le README et le JSON proposent une configuration de départ pour le frontal HTTPS WAPT.",
+        "zh": "README 和示例 JSON 提供 WAPT HTTPS 前端的起步配置。",
+        "ru": "README и JSON дают начальную конфигурацию HTTPS-фронтенда WAPT."
+      },
+      "impact": {
+        "en": "The example is configuration material; it does not change framework behavior.",
+        "fr": "Il s’agit d’un exemple ; le comportement du framework ne change pas.",
+        "zh": "仅补充示例配置，不改变框架行为。",
+        "ru": "Это пример настройки, а не изменение работы фреймворка."
+      },
+      "action": "none",
+      "units": [],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "ec5942805116094213d161de28dcbcdc5b2524a1",
+      "headline": {
+        "en": "SChannel can tolerate unavailable revocation information",
+        "fr": "SChannel peut tolérer l’absence d’information de révocation",
+        "zh": "SChannel 可容许缺少吊销信息",
+        "ru": "SChannel может допускать отсутствие данных об отзыве"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "IgnoreNoRevocationCheck lets SChannel clients tolerate unavailable revocation information without disabling chain, name or known revocation checks.",
+        "fr": "IgnoreNoRevocationCheck tolère cette absence côté client sans désactiver la chaîne, le nom ni les révocations connues.",
+        "zh": "IgnoreNoRevocationCheck 允许 SChannel 客户端容忍吊销信息不可用，仍检查证书链、名称和已知吊销状态。",
+        "ru": "IgnoreNoRevocationCheck допускает отсутствие данных у клиента SChannel, сохраняя проверку цепочки, имени и известных отзывов."
+      },
+      "impact": {
+        "en": "It is off by default. Windows services using a private CA should review policy before opting in; it is not an OpenSSL option.",
+        "fr": "Désactivée par défaut, l’option vise SChannel sous Windows ; vérifiez la politique de votre CA privée avant de l’activer.",
+        "zh": "默认关闭，仅适用 Windows SChannel；使用私有 CA 时先核对策略。",
+        "ru": "Опция выключена по умолчанию и не относится к OpenSSL; перед включением проверьте политику частного CA."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.client",
+        "mormot.net.proxy",
+        "mormot.net.sock",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TNetTlsContext.IgnoreNoRevocationCheck",
+          "change": "added"
+        },
+        {
+          "symbol": "toIgnoreNoRevocationCheck",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "2f0f140018648e6e56e3446568a666d594057c43",
+      "headline": {
+        "en": "Proxy routing orders exact, prefix and glob rules",
+        "fr": "Le proxy ordonne règles exactes, préfixes et motifs",
+        "zh": "代理按精确、前缀和通配规则匹配",
+        "ru": "Прокси упорядочивает точные правила, префиксы и шаблоны"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyServer adds location precedence and ordered globs; the selected location enforces its own method rules.",
+        "fr": "THttpProxyServer ajoute des priorités de routage et des motifs ordonnés ; la route choisie applique ses contraintes de méthode.",
+        "zh": "THttpProxyServer 新增位置优先级和有序通配，选中的位置应用自身的方法规则。",
+        "ru": "THttpProxyServer добавляет приоритеты и порядок шаблонов; выбранный маршрут применяет собственные ограничения методов."
+      },
+      "impact": {
+        "en": "Proxy deployments should check overlapping paths and ensure specific restrictions precede broad fallbacks.",
+        "fr": "Vérifiez les chemins qui se chevauchent et placez les restrictions précises avant les règles de repli.",
+        "zh": "检查重叠路径，确保具体限制先于宽泛回退规则。",
+        "ru": "Проверьте пересечения путей и задайте частные ограничения перед общими правилами."
+      },
+      "action": "review",
+      "units": [
+        "waptproxy",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.LocationMatch",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.LocationPatterns",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.LocationOrder",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.StaticRoot",
+          "change": "added"
+        },
+        {
+          "symbol": "psoLocationRouting",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "2473119c232cc44c7191e95532ca8c9455fb89e2",
+      "headline": {
+        "en": "TLS flags can be configured as a Pascal set",
+        "fr": "Les options TLS peuvent être regroupées dans un ensemble Pascal",
+        "zh": "TLS 标志可作为 Pascal 集合配置",
+        "ru": "Флаги TLS можно задавать множеством Pascal"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "TNetTlsContext.Options groups input booleans as TNetTlsOptions; serialized TLS settings keep their existing keys.",
+        "fr": "TNetTlsContext.Options expose les booléens par TNetTlsOptions ; la sérialisation conserve ses clés existantes.",
+        "zh": "TNetTlsContext.Options 以 TNetTlsOptions 集合表示输入布尔值，序列化保留现有键。",
+        "ru": "TNetTlsContext.Options объединяет флаги в TNetTlsOptions, не меняя существующие ключи сериализации."
+      },
+      "impact": {
+        "en": "Delphi and FPC code can set flags together without converting existing persisted TLS settings.",
+        "fr": "Delphi et FPC peuvent définir les options ensemble, sans convertir les réglages persistés.",
+        "zh": "Delphi 和 FPC 可集中设置标志，无需转换旧 TLS 配置。",
+        "ru": "В Delphi и FPC можно задавать флаги вместе без преобразования сохранённых настроек."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.client",
+        "mormot.net.sock",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TNetTlsOption",
+          "change": "added"
+        },
+        {
+          "symbol": "TNetTlsOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "TNetTlsContext.Options",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "6a7a063c217e33d83c5c07c45b10963db85ab4af",
+      "headline": {
+        "en": "Proxy settings can load routes from a JSON file",
+        "fr": "Le proxy peut charger ses routes depuis un fichier JSON",
+        "zh": "代理设置可从 JSON 文件加载路由",
+        "ru": "Прокси загружает маршруты из JSON-файла"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyServerSettings.AddFromFile accepts an object or array and validates route objects; the WAPT loader reuses the wrapper.",
+        "fr": "THttpProxyServerSettings.AddFromFile accepte un objet ou un tableau et valide les routes ; WAPT réutilise cette méthode.",
+        "zh": "THttpProxyServerSettings.AddFromFile 接收对象或数组并验证路由对象；WAPT 复用该方法。",
+        "ru": "THttpProxyServerSettings.AddFromFile принимает объект или массив и проверяет маршруты; WAPT использует этот метод."
+      },
+      "impact": {
+        "en": "Delphi/FPC applications can load route settings without writing their own file parser.",
+        "fr": "Les applications Delphi/FPC peuvent charger les routes sans écrire leur propre parseur de fichier.",
+        "zh": "Delphi/FPC 应用可直接读入路由配置，无需自行解析文件。",
+        "ru": "Приложения Delphi/FPC могут загружать маршруты без собственного парсера."
+      },
+      "action": "none",
+      "units": [
+        "waptproxy",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServerSettings.AddFromFile",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.AsyncProxy",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "4e4a504d6de94476af03d82c5419443c2ea3365a",
+      "headline": {
+        "en": "WAPT gets a native async HTTPS frontend example",
+        "fr": "WAPT reçoit un exemple de frontal HTTPS asynchrone natif",
+        "zh": "WAPT 新增原生异步 HTTPS 前端示例",
+        "ru": "Для WAPT добавлен пример нативного асинхронного HTTPS-фронтенда"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "waptserver adds a foreground frontend for an existing WAPT origin; PreservePath allows async routing to retain the full request path.",
+        "fr": "waptserver fournit un frontal au premier plan pour une origine WAPT ; PreservePath préserve le chemin complet en routage asynchrone.",
+        "zh": "waptserver 为现有 WAPT 源站提供前台前端；PreservePath 使异步转发保留完整请求路径。",
+        "ru": "waptserver работает перед существующим WAPT; PreservePath сохраняет полный путь при асинхронной передаче."
+      },
+      "impact": {
+        "en": "The sample does not replace WAPT. Delphi/FPC proxy users can opt to forward the existing request path intact.",
+        "fr": "L’exemple ne remplace pas WAPT ; le proxy Delphi/FPC peut conserver le chemin d’origine.",
+        "zh": "示例不取代 WAPT；Delphi/FPC 代理可选择原样保留请求路径。",
+        "ru": "Пример не заменяет WAPT; прокси Delphi/FPC может передавать исходный путь целиком."
+      },
+      "action": "none",
+      "units": [
+        "waptproxy",
+        "mormot.core.os",
+        "mormot.net.proxy",
+        "mormot.net.sock"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.PreservePath",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "2e6f7e18e2fb61c26a05a4dfd1c9e309250bc7cf",
+      "headline": {
+        "en": "Async proxy routes can use verified client identity",
+        "fr": "Les routes du proxy peuvent exploiter l’identité client vérifiée",
+        "zh": "异步代理路由可使用经验证的客户端身份",
+        "ru": "Маршруты прокси могут использовать проверенную личность клиента"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "Routes gain authorization, peer address and verified TLS client certificate controls; OpenSSL and SChannel expose the verified leaf certificate.",
+        "fr": "Les routes gagnent des contrôles d’autorisation, d’adresse du pair et de certificat TLS vérifié ; OpenSSL et SChannel exposent le certificat terminal.",
+        "zh": "路由新增授权、对端地址和已验证 TLS 客户端证书控制；OpenSSL 和 SChannel 提供已验证的叶证书。",
+        "ru": "Добавлены авторизация и проверки адреса и сертификата; OpenSSL и SChannel предоставляют проверенный конечный сертификат клиента."
+      },
+      "impact": {
+        "en": "Review route authorization and trusted origin headers before enabling client certificate or peer-based policy.",
+        "fr": "Avant activation, vérifiez l’autorisation des routes et les en-têtes de confiance transmis à l’origine.",
+        "zh": "启用客户端证书或对端策略前，检查路由授权及转发给源站的可信报头。",
+        "ru": "Перед включением проверьте авторизацию маршрутов и доверенные заголовки для сервера-источника."
+      },
+      "action": "review",
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.sock",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TNetTlsContext.ClientCertificateOptional",
+          "change": "added"
+        },
+        {
+          "symbol": "TOnHttpProxyRequestHeaders",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncServerConnection.VerifiedClientCertificate",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyServerMainSettings.OptionalClientCertificates",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.OnAuthorize",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.OnUpstreamRequest",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.AllowedIPs",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.RequireClientCertificate",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "28fa681219faf09d47d64acedd581f06aa0ee635",
+      "headline": {
+        "en": "Older Delphi compatibility and RSA-PSS loading are refined",
+        "fr": "La compatibilité des anciens Delphi et de RSA-PSS est affinée",
+        "zh": "改进旧 Delphi 兼容性与 RSA-PSS 加载",
+        "ru": "Уточнена совместимость со старым Delphi и загрузка RSA-PSS"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The batch adjusts inline guards and declarations for older Delphi, and keeps parameter-restricted RSA-PSS subject keys on the OpenSSL certificate path.",
+        "fr": "Le lot adapte les gardes inline et des déclarations ; les clés sujet RSA-PSS à paramètres restreints restent sur le chemin OpenSSL.",
+        "zh": "提交调整旧 Delphi 的内联条件及声明，并将参数受限的 RSA-PSS 主体密钥交给 OpenSSL 证书路径。",
+        "ru": "Изменены условия inline и объявления; ключи субъекта RSA-PSS с ограничениями обрабатываются через OpenSSL."
+      },
+      "impact": {
+        "en": "Rebuild older Delphi targets and retest certificate loading where RSA-PSS keys have explicit restrictions.",
+        "fr": "Recompilez avec les anciens Delphi et retestez les certificats RSA-PSS à restrictions explicites.",
+        "zh": "重新构建旧 Delphi 目标，并重测带显式限制的 RSA-PSS 证书加载。",
+        "ru": "Пересоберите старые цели Delphi и проверьте загрузку сертификатов с ограничениями RSA-PSS."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.os",
+        "mormot.crypt.openssl",
+        "mormot.crypt.x509",
+        "mormot.net.client",
+        "mormot.net.sock",
+        "test.core.crypt",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "OpenSslCertFromHandle",
+          "change": "added"
+        },
+        {
+          "symbol": "X509Load",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "a07af5af8c811496541c07c32a4235b6e55eb6e5",
+      "headline": {
+        "en": "WGet context assignment is clarified",
+        "fr": "L’affectation du contexte WGet est clarifiée",
+        "zh": "WGet 上下文赋值更清晰",
+        "ru": "Присваивание контекста WGet стало яснее"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "The WGet progress code reformats the existing custom Context and UrlFile fallback branch.",
+        "fr": "Le code de progression remet en forme le choix entre Context et le repli UrlFile.",
+        "zh": "进度处理重新排版现有的 Context 与 UrlFile 回退分支。",
+        "ru": "Переформатирован выбор между Context и резервным UrlFile."
+      },
+      "impact": {
+        "en": "No change to the value passed to Delphi or FPC callbacks.",
+        "fr": "La valeur transmise aux callbacks Delphi ou FPC est inchangée.",
+        "zh": "传给 Delphi 或 FPC 回调的值不变。",
+        "ru": "Значение, получаемое обработчиками Delphi и FPC, не меняется."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.client"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "9abc1f900d675e4c8919948a9bc9accd1765c2de",
+      "headline": {
+        "en": "Cookie lookup rejects ambiguous names",
+        "fr": "La lecture des cookies rejette les noms ambigus",
+        "zh": "Cookie 查询拒绝歧义名称",
+        "ru": "Поиск cookie отклоняет неоднозначные имена"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpCookies and CookieFromHeaders return only a unique non-empty value for an exact case-sensitive cookie name.",
+        "fr": "THttpCookies et CookieFromHeaders ne retournent qu’une valeur unique et non vide pour un nom exact sensible à la casse.",
+        "zh": "THttpCookies 和 CookieFromHeaders 仅为区分大小写的确切名称返回唯一非空值。",
+        "ru": "THttpCookies и CookieFromHeaders возвращают только единственное непустое значение для точного имени с учётом регистра."
+      },
+      "impact": {
+        "en": "Delphi/FPC services should check for overlapping session cookie names and expect ambiguous input to be treated as missing.",
+        "fr": "Sous Delphi/FPC, vérifiez les noms de cookies de session qui se chevauchent ; une entrée ambiguë est traitée comme absente.",
+        "zh": "Delphi/FPC 服务应检查重叠的会话 Cookie 名称；歧义输入将按缺失处理。",
+        "ru": "В Delphi/FPC проверьте пересечения имён cookie сеанса: неоднозначный ввод считается отсутствующим."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.text",
+        "mormot.net.http",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpCookies.FindCookie",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "CookieFromHeaders",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "dd820085521578f609349751d2428baae5c54240",
+      "headline": {
+        "en": "WGet callers can label progress callbacks",
+        "fr": "WGet permet d’identifier la tâche dans le callback de progression",
+        "zh": "WGet 调用方可标记进度回调",
+        "ru": "WGet позволяет помечать вызовы обработчика прогресса"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "WGet copies an optional Context into StreamRedirect for OnProgress, falling back to UrlFile when it is empty.",
+        "fr": "WGet transmet le Context facultatif à StreamRedirect pour OnProgress, ou utilise UrlFile si ce champ est vide.",
+        "zh": "WGet 将可选 Context 传给 OnProgress 所用的 StreamRedirect；为空时回退到 UrlFile。",
+        "ru": "WGet передаёт необязательный Context в StreamRedirect для OnProgress и использует UrlFile, если поле пусто."
+      },
+      "impact": {
+        "en": "Delphi/FPC downloaders can distinguish concurrent tasks without changing existing callback defaults.",
+        "fr": "Les clients Delphi/FPC peuvent distinguer des téléchargements simultanés sans modifier le comportement par défaut.",
+        "zh": "Delphi/FPC 下载器可区分并发任务，现有回调默认行为不变。",
+        "ru": "Загрузчики Delphi/FPC могут различать параллельные задачи без изменения прежнего поведения."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.client"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpClientSocketWGet.Context",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "8d6a0ba4cb7fac6c05ebf3c481cae20dab6c4b45",
+      "headline": {
+        "en": "ZIP output writes the correct required version",
+        "fr": "Les ZIP indiquent la bonne version minimale",
+        "zh": "ZIP 输出写入正确的最低版本",
+        "ru": "ZIP записывает верную минимальную версию"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TZipWrite writes the low version byte instead of copying the host-system byte into neededVersion, including the ZIP64 end record.",
+        "fr": "TZipWrite écrit l’octet de version sans recopier l’octet du système dans neededVersion, y compris dans la fin ZIP64.",
+        "zh": "TZipWrite 只写低位版本字节，不再将主机系统字节复制到 neededVersion，ZIP64 结束记录也一样。",
+        "ru": "TZipWrite записывает младший байт версии без байта ОС в neededVersion, включая финальную запись ZIP64."
+      },
+      "impact": {
+        "en": "New archives produced by Delphi and FPC should no longer carry that erroneous extraction-version field.",
+        "fr": "Les nouvelles archives Delphi et FPC n’embarquent plus ce champ de version d’extraction erroné.",
+        "zh": "Delphi 和 FPC 新生成的归档不再携带该错误解压版本字段。",
+        "ru": "Новые архивы Delphi и FPC больше не содержат это неверное поле версии распаковки."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.zip",
+        "test.core.data"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "372ddce3bdeefae0b6d0fb5d531d307b547c3f6d",
+      "headline": {
+        "en": "POSIX ICU case conversion respects buffer size",
+        "fr": "La casse Unicode sous POSIX respecte la taille du tampon",
+        "zh": "POSIX ICU 大小写转换遵守缓冲容量",
+        "ru": "Смена регистра ICU в POSIX учитывает размер буфера"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "Unicode case conversion attempts full ICU mapping when it fits the UTF-16 buffer, falls back to simple mapping, or uses ASCII without ICU.",
+        "fr": "La conversion essaie le mappage ICU complet s’il tient en UTF-16, puis le mappage simple ; sans ICU, elle se limite à l’ASCII.",
+        "zh": "完整 ICU 映射能放入 UTF-16 缓冲区时优先使用，否则回退到简单映射；没有 ICU 时仅处理 ASCII。",
+        "ru": "Полное преобразование ICU применяется при наличии места в UTF-16, иначе используется простое; без ICU обрабатывается ASCII."
+      },
+      "impact": {
+        "en": "Retest locale-sensitive comparisons and transformations on Delphi/FPC POSIX hosts that use ICU.",
+        "fr": "Retestez les comparaisons et conversions liées à la locale sous Delphi/FPC POSIX avec ICU.",
+        "zh": "使用 ICU 的 Delphi/FPC POSIX 服务应重测受区域设置影响的比较和转换。",
+        "ru": "В Delphi/FPC POSIX с ICU проверьте сравнения и преобразования, зависящие от локали."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.os",
+        "mormot.core.unicode",
+        "test.core.base",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "4bdeafeac39678334e06a713a8dd3a48e9c5a797",
+      "headline": {
+        "en": "Certificate loaders choose the subject key algorithm",
+        "fr": "Le chargement des certificats suit la clé du sujet",
+        "zh": "证书加载按主体密钥选取算法",
+        "ru": "Загрузчики сертификатов выбирают алгоритм ключа субъекта"
+      },
+      "category": "compat",
+      "severity": "high",
+      "what_changed": {
+        "en": "OpenSslLoad and X509Load select the certificate factory from the subject key rather than simply using the issuer signature; RSA retains a compatible digest choice.",
+        "fr": "OpenSslLoad et X509Load choisissent la fabrique selon la clé du sujet plutôt que la signature de l’émetteur ; RSA conserve un choix de condensat compatible.",
+        "zh": "OpenSslLoad 和 X509Load 按主体密钥而非单纯按签发者签名选择工厂；RSA 保留兼容的摘要选择。",
+        "ru": "OpenSslLoad и X509Load выбирают фабрику по ключу субъекта, а не только по подписи издателя; для RSA сохраняется совместимый выбор хеша."
+      },
+      "impact": {
+        "en": "Delphi/FPC code that branches on the loaded asymmetry algorithm should retest mixed chains or select a factory explicitly.",
+        "fr": "Sous Delphi/FPC, retestez les chaînes mixtes si le code dépend de l’algorithme chargé, ou choisissez la fabrique explicitement.",
+        "zh": "Delphi/FPC 代码若按加载出的非对称算法分支，应重测混合证书链，或显式选择工厂。",
+        "ru": "В Delphi/FPC проверьте смешанные цепочки, если код зависит от выбранного алгоритма, или задайте фабрику явно."
+      },
+      "action": "review",
+      "units": [
+        "mormot.crypt.openssl",
+        "mormot.crypt.x509",
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "OpenSslLoad",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "X509Load",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "ddf025a0164278e6a7fc66862c8196dfd105c03a",
+      "headline": {
+        "en": "RunWait initializes its progress timer",
+        "fr": "RunWait initialise son chronomètre",
+        "zh": "RunWait 初始化进度计时器",
+        "ru": "RunWait запускает таймер"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "TSynTestCase.RunWait starts its timer before reading it during asynchronous test waits.",
+        "fr": "TSynTestCase.RunWait démarre le chronomètre avant de le consulter pendant les attentes asynchrones des tests.",
+        "zh": "TSynTestCase.RunWait 在异步测试等待中先启动计时器，再读取它。",
+        "ru": "TSynTestCase.RunWait запускает таймер до его чтения при асинхронном ожидании в тестах."
+      },
+      "impact": {
+        "en": "The change corrects test timing without changing deployed service behavior.",
+        "fr": "La mesure des tests est corrigée sans effet sur les services déployés.",
+        "zh": "修正测试计时，不改变已部署服务行为。",
+        "ru": "Исправляется измерение времени в тестах, а не работа развёрнутых сервисов."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.test"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "4abff45b69c591c8cd24e6cca2f9076c2f293c20",
+      "headline": {
+        "en": "Zeos reconnect drops stale statements and keeps live owners",
+        "fr": "Zeos invalide les requêtes préparées avant reconnexion",
+        "zh": "Zeos 重连丢弃旧语句并保留活动引用",
+        "ru": "Zeos сбрасывает старые запросы и сохраняет активные ссылки"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "Zeos clears cached statements before reconnecting; NewStatementPrepared takes an interface reference before publishing to the cache.",
+        "fr": "Zeos vide le cache avant reconnexion ; NewStatementPrepared acquiert une référence d’interface avant d’y publier la requête préparée.",
+        "zh": "Zeos 在重连前清理语句缓存；NewStatementPrepared 先取得接口引用，再发布到缓存。",
+        "ru": "Zeos очищает кеш до переподключения; NewStatementPrepared получает ссылку интерфейса перед публикацией объекта в кеше."
+      },
+      "impact": {
+        "en": "Services using Zeos can reconnect without reusing stale statement objects; verify reconnect and concurrent cache activity.",
+        "fr": "Les services Zeos évitent les objets périmés ; testez la reconnexion et les accès concurrents au cache.",
+        "zh": "Zeos 服务可重连而不复用失效语句；请验证重连和并发缓存操作。",
+        "ru": "Сервисы Zeos не переиспользуют устаревшие запросы; проверьте переподключение и конкурентную работу кеша."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Stage the edition head and exercise disconnect, reconnect and active statement references with your Zeos driver.",
+        "fr": "Testez la tête de l’édition avec votre pilote Zeos : perte de connexion, reconnexion et références encore actives.",
+        "zh": "使用本期头版本及实际 Zeos 驱动测试断线、重连和活动语句引用。",
+        "ru": "На итоговой ревизии проверьте потерю связи, восстановление и активные ссылки на запросы с вашим драйвером Zeos."
+      },
+      "units": [
+        "mormot.db.sql",
+        "mormot.db.sql.zeos",
+        "test.orm.extdb"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "ed039e484bbb2fc8d5e4059517d6367ff972b5bc",
+      "headline": {
+        "en": "HTTP header consumers agree on optional whitespace",
+        "fr": "Les traitements HTTP acceptent les espaces facultatifs",
+        "zh": "HTTP 报头处理统一支持可选空白",
+        "ru": "Обработка HTTP-заголовков учитывает необязательные пробелы"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "HTTP, REST, proxy and multipart paths stop assuming a space after the colon and align value lookup and trimming.",
+        "fr": "HTTP, REST, proxy et multipart ne supposent plus un espace après les deux-points et harmonisent la recherche des valeurs.",
+        "zh": "HTTP、REST、代理和 multipart 路径不再假定冒号后有空格，并统一取值和去空白处理。",
+        "ru": "HTTP, REST, прокси и multipart больше не требуют пробела после двоеточия и используют согласованный поиск значений."
+      },
+      "impact": {
+        "en": "Delphi/FPC services can interoperate with headers that use no space or a tab; verify custom authorization and header parsing paths.",
+        "fr": "Les services Delphi/FPC acceptent les en-têtes sans espace ou avec tabulation ; vérifiez les traitements personnalisés d’authentification.",
+        "zh": "Delphi/FPC 可兼容无空格或使用制表符的报头；请检查自定义认证和报头解析逻辑。",
+        "ru": "Сервисы Delphi/FPC принимают заголовки без пробела и с табуляцией; проверьте свой разбор и авторизацию."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.buffers",
+        "mormot.core.datetime",
+        "mormot.core.fmt",
+        "mormot.core.os",
+        "mormot.core.text",
+        "mormot.core.unicode",
+        "mormot.db.proxy",
+        "mormot.net.acme",
+        "mormot.net.client",
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "mormot.net.server",
+        "mormot.rest.client",
+        "mormot.rest.core",
+        "mormot.rest.http.server",
+        "mormot.rest.server",
+        "test.core.base",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "FindNameValuePrefix",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "70d5d3de46f2688fa949fdd90c5a62d1008f7aef",
+      "headline": {
+        "en": "Known HTTP headers are recognized without a space",
+        "fr": "Les en-têtes HTTP connus sont reconnus sans espace",
+        "zh": "已知 HTTP 报头无需空格即可识别",
+        "ru": "Известные HTTP-заголовки распознаются без пробела"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "KnownHttpHeader separates name matching from optional whitespace for recognized HTTP header fields.",
+        "fr": "KnownHttpHeader sépare la reconnaissance du nom de la gestion des espaces facultatifs.",
+        "zh": "KnownHttpHeader 将报头名称匹配与可选空白处理分开。",
+        "ru": "KnownHttpHeader отделяет поиск имени поля от обработки необязательного пробела."
+      },
+      "impact": {
+        "en": "Delphi/FPC clients or servers can recognize standard fields not followed by a space after the colon.",
+        "fr": "Les clients et serveurs Delphi/FPC reconnaissent les champs standard même sans espace après les deux-points.",
+        "zh": "Delphi/FPC 客户端或服务器可识别冒号后无空格的标准字段。",
+        "ru": "Клиенты и серверы Delphi/FPC распознают стандартные поля без пробела после двоеточия."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.http"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "KnownHttpHeader",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "640db5fc802939667cdd49e803598688cf2ee430",
+      "headline": {
+        "en": "Header parsing accepts compact fields; UpperCopyBuffer is a procedure",
+        "fr": "Le parseur accepte les champs compacts ; UpperCopyBuffer devient une procédure",
+        "zh": "报头解析支持紧凑字段；UpperCopyBuffer 改为过程",
+        "ru": "Парсер принимает компактные поля; UpperCopyBuffer стал процедурой"
+      },
+      "category": "breaking",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpRequestContext.ParseHeader accepts headers without a space after the colon; UpperCopyBuffer no longer declares a return value.",
+        "fr": "THttpRequestContext.ParseHeader accepte les en-têtes sans espace après les deux-points ; UpperCopyBuffer ne retourne plus de valeur.",
+        "zh": "THttpRequestContext.ParseHeader 接受冒号后无空格的报头；UpperCopyBuffer 不再声明返回值。",
+        "ru": "THttpRequestContext.ParseHeader принимает поля без пробела после двоеточия; UpperCopyBuffer больше не объявляет результат."
+      },
+      "impact": {
+        "en": "Check Delphi/FPC uses of UpperCopyBuffer as an expression or function pointer; ordinary statement calls still fit.",
+        "fr": "Vérifiez les expressions et pointeurs de fonction Delphi/FPC utilisant UpperCopyBuffer ; un appel comme instruction reste possible.",
+        "zh": "检查 Delphi/FPC 中将 UpperCopyBuffer 用作表达式或函数指针的位置；普通语句调用仍可用。",
+        "ru": "В Delphi/FPC проверьте выражения и указатели на функцию UpperCopyBuffer; вызов отдельным оператором сохраняется."
+      },
+      "action": "migration-required",
+      "action_detail": {
+        "en": "Find calls to UpperCopyBuffer that consume a result or assign a function pointer; use it as a procedure and keep the destination pointer in the caller.",
+        "fr": "Repérez les appels à UpperCopyBuffer qui consomment un résultat ou affectent un pointeur de fonction ; appelez la procédure et conservez le pointeur destination chez l’appelant.",
+        "zh": "查找使用 UpperCopyBuffer 返回值或赋给函数指针的位置；改用过程，并由调用方保留目标指针。",
+        "ru": "Найдите вызовы UpperCopyBuffer, использующие результат или указатель функции; вызывайте процедуру и храните указатель назначения у вызывающей стороны."
+      },
+      "units": [
+        "mormot.core.unicode",
+        "mormot.net.http"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "UpperCopyBuffer",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "THttpRequestContext.ParseHeader",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "f2c8cdaa115d7c3f001b1bd77e1ae12fee2911f4",
+      "headline": {
+        "en": "WebSocket length tests run with the async suite",
+        "fr": "Les tests de longueur WebSocket rejoignent la suite asynchrone",
+        "zh": "WebSocket 长度测试并入异步套件",
+        "ru": "Проверки длины WebSocket включены в асинхронный набор"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoTWebProcessInFrame is called from the async WebSocket test and wire fixtures are represented as hex in source.",
+        "fr": "Le test WebSocket asynchrone appelle DoTWebProcessInFrame et représente les trames de test en hexadécimal.",
+        "zh": "异步 WebSocket 测试调用 DoTWebProcessInFrame，源码中的测试帧改用十六进制表示。",
+        "ru": "Асинхронный тест вызывает DoTWebProcessInFrame; тестовые кадры записаны в hex."
+      },
+      "impact": {
+        "en": "Only test scheduling and fixture representation change; production API is unchanged.",
+        "fr": "Seuls l’ordonnancement des tests et leurs données changent, sans effet sur l’API de production.",
+        "zh": "仅调整测试执行和样本表示，生产 API 不变。",
+        "ru": "Меняются запуск тестов и представление данных, но не рабочий API."
+      },
+      "action": "none",
+      "units": [
+        "test.net.proto"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "7f9d2e2481a8312470ab1c70f6dd26bddb07a213",
+      "headline": {
+        "en": "Proxy header filtering keeps short names and compares upgrades exactly",
+        "fr": "Le proxy traite les noms courts et compare le protocole complet",
+        "zh": "代理处理短报头名并完整比较升级协议",
+        "ru": "Прокси учитывает короткие имена и сравнивает протокол целиком"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "Connection-list parsing skips only empty tokens, and the proxy compares full upgrade names case-insensitively.",
+        "fr": "Le parseur de Connection saute seulement les éléments vides ; le proxy compare les noms complets de protocole sans tenir compte de la casse.",
+        "zh": "Connection 列表解析仅跳过空项；代理不区分大小写地比较完整升级协议名。",
+        "ru": "Парсер Connection пропускает только пустые элементы, а имя протокола сравнивается целиком без учёта регистра."
+      },
+      "impact": {
+        "en": "Delphi/FPC deployments get more consistent handling of connection and protocol-switch headers.",
+        "fr": "Le traitement des en-têtes de connexion et de changement de protocole est plus cohérent sous Delphi/FPC.",
+        "zh": "Delphi/FPC 部署可更一致地处理连接和协议切换报头。",
+        "ru": "Прокси Delphi/FPC согласованнее обрабатывает заголовки соединения и смены протокола."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "094b48fd3fa2057968edd1a3e496de77557fb811",
+      "headline": {
+        "en": "The async HTTP proxy can relay a WebSocket upgrade",
+        "fr": "Le proxy HTTP asynchrone peut relayer une montée en WebSocket",
+        "zh": "异步 HTTP 代理可中继 WebSocket 升级",
+        "ru": "Асинхронный HTTP-прокси поддерживает переход на WebSocket"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The async exchange forwards a supported upgrade, validates the upstream switch and hands the connection to the relay after HTTP 101.",
+        "fr": "L’échange transmet une montée de protocole prise en charge, vérifie la réponse amont puis bascule en relais après HTTP 101.",
+        "zh": "异步交换转发受支持的升级，验证上游协议切换，并在 HTTP 101 后交给中继。",
+        "ru": "Обмен передаёт поддерживаемое переключение, проверяет ответ источника и после HTTP 101 включает ретрансляцию."
+      },
+      "impact": {
+        "en": "Test handshake and bidirectional traffic through Delphi/FPC proxy routes that serve WebSockets.",
+        "fr": "Testez la négociation et le trafic bidirectionnel sur les routes WebSocket Delphi/FPC.",
+        "zh": "在提供 WebSocket 的 Delphi/FPC 代理路由上测试握手与双向通信。",
+        "ru": "Проверьте рукопожатие и двусторонний обмен на маршрутах WebSocket Delphi/FPC."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "1f8fdb8514709b807084303c54edf73c092fe08e",
+      "headline": {
+        "en": "Proxy and CGI share connection-header processing",
+        "fr": "Le proxy et CGI partagent le traitement des en-têtes de connexion",
+        "zh": "代理与 CGI 共用连接报头处理",
+        "ru": "Прокси и CGI совместно обрабатывают заголовки соединения"
+      },
+      "category": "refactor",
+      "severity": "medium",
+      "what_changed": {
+        "en": "Proxy and CGI/FastCGI filtering share temporary header state; StartFailed distinguishes inline client setup failures from later async callbacks.",
+        "fr": "Le filtrage proxy et CGI/FastCGI partage un état temporaire ; StartFailed distingue les échecs immédiats des callbacks ultérieurs.",
+        "zh": "代理和 CGI/FastCGI 过滤共享临时报头状态；StartFailed 区分立即初始化失败与后续异步回调。",
+        "ru": "Фильтры прокси и CGI/FastCGI используют общее временное состояние; StartFailed отличает немедленный отказ от позднего вызова."
+      },
+      "impact": {
+        "en": "Custom async client handlers can distinguish setup failures without treating them as asynchronous request completions.",
+        "fr": "Les gestionnaires peuvent distinguer un échec d’initialisation d’une fin de requête asynchrone.",
+        "zh": "自定义异步客户端处理器可区分初始化失败和异步请求结束。",
+        "ru": "Обработчики клиента могут отличить отказ при запуске от завершения асинхронного запроса."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.unicode",
+        "mormot.crypt.factory",
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "IdemPCharSep",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "UpperCopyBuffer",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncClientConnection.StartFailed",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "35b2c6351ec6b3caf57eeb73bccc4dfe21a1ab19",
+      "headline": {
+        "en": "DER key decoding enforces length and structure checks",
+        "fr": "Le décodage DER des clés renforce ses contrôles",
+        "zh": "DER 密钥解码加强长度和结构验证",
+        "ru": "Декодирование ключей DER строже проверяет длину и структуру"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "AsnNextDer requires definite minimal lengths, and PQC import checks the complete key structure before handing it to CNG.",
+        "fr": "AsnNextDer exige des longueurs définies et minimales ; l’import PQC contrôle toute la structure avant de la confier à CNG.",
+        "zh": "AsnNextDer 要求确定且最短的长度编码，PQC 导入在交给 CNG 前验证完整密钥结构。",
+        "ru": "AsnNextDer требует определённой минимальной длины; импорт PQC проверяет структуру до передачи ключа CNG."
+      },
+      "impact": {
+        "en": "Backends may reject noncanonical DER keys that were previously accepted; validate saved keys before rollout.",
+        "fr": "Les backends peuvent rejeter des clés DER non canoniques auparavant acceptées ; vérifiez les clés stockées.",
+        "zh": "后端可能拒绝此前接受的非规范 DER 密钥；部署前验证已保存密钥。",
+        "ru": "Сервер может отклонить ранее принятые неканонические DER-ключи; проверьте сохранённые ключи."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.os.security",
+        "mormot.crypt.factory",
+        "mormot.crypt.win",
+        "test.core.crypt",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "AsnNextDer",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "8a40242d103e641aa057c9dbbb153e1a605dbfc1",
+      "headline": {
+        "en": "Proxy exchange state separates shared and writer-owned flags",
+        "fr": "L’échange proxy sépare état partagé et indicateurs du thread d’écriture",
+        "zh": "代理交换区分共享与写入方标志",
+        "ru": "Обмен прокси разделяет общие флаги и состояние записи"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "THttpAsyncExchange moves connection, close and timeout state into lock-protected shared flags separate from writer-owned flags.",
+        "fr": "THttpAsyncExchange place connexion, fermeture et délai dans des indicateurs partagés protégés, distincts des indicateurs d’écriture.",
+        "zh": "THttpAsyncExchange 将连接、关闭与超时状态放入加锁保护的共享标志，与写入方标志分离。",
+        "ru": "THttpAsyncExchange хранит подключение, закрытие и тайм-аут в общих флагах под блокировкой отдельно от флагов записи."
+      },
+      "impact": {
+        "en": "The changes are internal to the relay; Delphi and FPC application interfaces do not change.",
+        "fr": "La modification est interne au relais ; les interfaces Delphi et FPC restent inchangées.",
+        "zh": "修改仅涉及中继内部，Delphi 和 FPC 应用接口不变。",
+        "ru": "Правка внутренняя; интерфейсы приложений Delphi и FPC не меняются."
+      },
+      "action": "none",
+      "units": [
+        "mormot.net.async"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "25bbfd14e18258a8bd145682c546a4da36802f15",
+      "headline": {
+        "en": "Streaming proxy routes can forward chunked bodies",
+        "fr": "Les routes du proxy peuvent relayer des corps en chunks",
+        "zh": "流式代理路由可转发分块消息体",
+        "ru": "Потоковые маршруты прокси могут передавать тела по частям"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The HTTP body-span reader consumes chunked payload within output credit, and async exchanges handle streamed chunked responses from plain upstreams.",
+        "fr": "Le lecteur de segments consomme la charge chunked selon la capacité de sortie ; l’échange gère les réponses d’une origine HTTP non chiffrée.",
+        "zh": "HTTP 分段读取按输出容量消耗分块载荷；异步交换处理明文 HTTP 上游的分块流式响应。",
+        "ru": "Чтение порциями учитывает ёмкость выхода, а асинхронный обмен передаёт chunked-ответы от обычного HTTP-источника."
+      },
+      "impact": {
+        "en": "Retest streamed uploads and replies, including persistent connections, on Delphi/FPC routes using the streaming option.",
+        "fr": "Retestez les envois et réponses en flux, y compris les connexions persistantes, sur les routes Delphi/FPC concernées.",
+        "zh": "使用流式选项的 Delphi/FPC 路由应重测流式上传、响应及持久连接。",
+        "ru": "В Delphi/FPC проверьте потоковые загрузки и ответы, в том числе постоянные соединения."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "THttpRequestContext.ProcessReadBodySpan",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.StreamFixedLength",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "8029fa8f112651ab421b48808110c0019487c075",
+      "headline": {
+        "en": "Internal prefix checks share a helper",
+        "fr": "Les tests de préfixe internes partagent un helper",
+        "zh": "内部前缀检查共用辅助函数",
+        "ru": "Внутренние проверки префиксов используют общий помощник"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "Several DuckDB, HTTP and ORM paths replace repeated prefix comparisons with IdemPCharSep and tidy comments.",
+        "fr": "Plusieurs chemins DuckDB, HTTP et ORM remplacent les comparaisons répétées par IdemPCharSep et clarifient des commentaires.",
+        "zh": "DuckDB、HTTP 和 ORM 等路径用 IdemPCharSep 代替重复前缀比较，并整理注释。",
+        "ru": "В DuckDB, HTTP и ORM повторные сравнения заменены на IdemPCharSep, уточнены комментарии."
+      },
+      "impact": {
+        "en": "No new application contract or measured performance improvement is established by the diff.",
+        "fr": "Le diff n’établit ni nouveau contrat applicatif ni gain de performance mesuré.",
+        "zh": "差异未体现新的应用契约或经测量的性能提升。",
+        "ru": "Правки не устанавливают нового контракта приложения или измеренного выигрыша скорости."
+      },
+      "action": "none",
+      "units": [
+        "mormot.db.raw.duckdb",
+        "mormot.net.client",
+        "mormot.net.proxy",
+        "mormot.orm.sqlite3",
+        "mormot.orm.storage",
+        "mormot.rest.server"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "dc99fdcdea8ea178def04badfb888a6980b763ac",
+      "headline": {
+        "en": "Windows PQC binding moves to the core BCrypt loader",
+        "fr": "La liaison PQC Windows passe au chargeur BCrypt du noyau",
+        "zh": "Windows PQC 绑定迁至核心 BCrypt 加载器",
+        "ru": "Привязка Windows PQC переходит к загрузчику BCrypt в ядре"
+      },
+      "category": "refactor",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TWinBCryptApi in mormot.core.os.security resolves bcrypt.dll; mormot.crypt.win owns ML-DSA and ML-KEM key handling by TCryptKeyAlgo.",
+        "fr": "TWinBCryptApi dans mormot.core.os.security résout bcrypt.dll ; mormot.crypt.win gère les clés ML-DSA et ML-KEM par TCryptKeyAlgo.",
+        "zh": "mormot.core.os.security 的 TWinBCryptApi 动态解析 bcrypt.dll；mormot.crypt.win 按 TCryptKeyAlgo 管理 ML-DSA 和 ML-KEM。",
+        "ru": "TWinBCryptApi из mormot.core.os.security загружает bcrypt.dll; mormot.crypt.win обслуживает ML-DSA и ML-KEM по TCryptKeyAlgo."
+      },
+      "impact": {
+        "en": "Windows Delphi/FPC deployments use the same factory catalog; behavior still depends on available CNG algorithms and exports.",
+        "fr": "Sous Windows, le catalogue Delphi/FPC reste le même ; le support dépend des algorithmes et exports CNG disponibles.",
+        "zh": "Windows Delphi/FPC 沿用工厂目录；实际支持仍取决于可用的 CNG 算法和导出函数。",
+        "ru": "В Windows каталог фабрик Delphi/FPC сохраняется; поддержка зависит от алгоритмов и экспортов CNG."
+      },
+      "action": "none",
+      "units": [
+        "mormot.core.os.security",
+        "mormot.crypt.factory",
+        "mormot.crypt.win",
+        "mormot.lib.sspi",
+        "test.core.crypt"
+      ],
+      "confidence": "interpretation",
+      "api_changes": [
+        {
+          "symbol": "TWinBCryptApi",
+          "change": "added"
+        },
+        {
+          "symbol": "WinBCrypt",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "454ec1f9eb1810307a087741cbddd753a0554a67",
+      "headline": {
+        "en": "Lost database connections invalidate prepared statement caches",
+        "fr": "Une connexion perdue invalide le cache des requêtes préparées",
+        "zh": "数据库连接丢失会使预编译语句缓存失效",
+        "ru": "Потеря соединения сбрасывает кеш подготовленных запросов"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "NewStatementPrepared clears its cache when it detects a lost connection; ClearStatementCache releases cache ownership, not references held by callers.",
+        "fr": "NewStatementPrepared vide le cache si la connexion est perdue ; ClearStatementCache libère les références du cache, pas celles des appelants.",
+        "zh": "NewStatementPrepared 检测到断线后清理缓存；ClearStatementCache 释放缓存自己的引用，不释放调用方的引用。",
+        "ru": "NewStatementPrepared очищает кеш при потере связи; ClearStatementCache освобождает ссылки кеша, а не вызывающей стороны."
+      },
+      "impact": {
+        "en": "Reopening a Delphi/FPC database connection no longer makes old cached statements eligible for reuse on this path.",
+        "fr": "Après réouverture sous Delphi/FPC, ce chemin ne réutilise plus les anciennes requêtes du cache.",
+        "zh": "Delphi/FPC 数据库连接重新打开后，此路径不再复用旧缓存语句。",
+        "ru": "После переподключения в Delphi/FPC старые кешированные запросы в этом пути больше не используются."
+      },
+      "action": "none",
+      "units": [
+        "mormot.db.sql",
+        "test.orm.extdb"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "TSqlDBConnection.ClearStatementCache",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "ce00ff42fe4e64830cf6ddda1569abbf7cfaac16",
+      "headline": {
+        "en": "ML-DSA certificate tests account for parser capabilities",
+        "fr": "Les tests ML-DSA tiennent compte des capacités du parseur",
+        "zh": "ML-DSA 证书测试考虑解析器能力",
+        "ru": "Тесты сертификатов ML-DSA учитывают возможности парсера"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "CatalogRunCert checks algorithm text when the selected parser is expected to know ML-DSA and allows the native text form.",
+        "fr": "CatalogRunCert vérifie le texte de l’algorithme si le parseur est censé connaître ML-DSA et accepte la forme native.",
+        "zh": "当选定解析器应识别 ML-DSA 时，CatalogRunCert 检查算法文字并接受原生格式。",
+        "ru": "CatalogRunCert проверяет текст алгоритма, когда парсер должен знать ML-DSA, и допускает нативное представление."
+      },
+      "impact": {
+        "en": "The assertions accommodate older OpenSSL and native parsing without changing application behavior.",
+        "fr": "Les assertions tiennent compte des anciens OpenSSL et du parseur natif, sans changement applicatif.",
+        "zh": "断言适配旧版 OpenSSL 和原生解析，不改变应用行为。",
+        "ru": "Проверки учитывают старый OpenSSL и нативный парсер без изменения приложений."
+      },
+      "action": "none",
+      "units": [
+        "test.core.crypt"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "3ea3ea9cca6390bfe5661afc79e870170c9e903c",
+      "headline": {
+        "en": "Windows CNG can supply ML-DSA and ML-KEM factories",
+        "fr": "Windows CNG peut fournir les fabriques ML-DSA et ML-KEM",
+        "zh": "Windows CNG 可提供 ML-DSA 和 ML-KEM 工厂",
+        "ru": "Windows CNG может предоставлять фабрики ML-DSA и ML-KEM"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The Windows crypto unit registers CNG-backed keys when the OS exposes the algorithms; OpenSSL 3.5+ can take precedence when registered.",
+        "fr": "L’unité Windows enregistre les clés CNG si le système expose ces algorithmes ; OpenSSL 3.5+ peut avoir priorité s’il est enregistré.",
+        "zh": "系统提供相应算法时，Windows 加密单元注册 CNG 密钥后端；注册的 OpenSSL 3.5+ 可优先使用。",
+        "ru": "Модуль Windows регистрирует ключи CNG при наличии алгоритмов в ОС; зарегистрированный OpenSSL 3.5+ может получить приоритет."
+      },
+      "impact": {
+        "en": "Windows applications can use supported PQC factories without relying on OpenSSL; check availability on each deployed target.",
+        "fr": "Les applications Windows peuvent utiliser les fabriques PQC sans OpenSSL ; vérifiez la disponibilité sur chaque cible.",
+        "zh": "Windows 应用无需依赖 OpenSSL 即可使用受支持的 PQC 工厂；请检查每个部署目标。",
+        "ru": "Приложения Windows могут использовать поддерживаемые фабрики PQC без OpenSSL; проверьте доступность на каждой цели."
+      },
+      "action": "review",
+      "units": [
+        "mormot.crypt.factory",
+        "mormot.crypt.win",
+        "mormot.lib.sspi",
+        "test.core.crypt"
+      ],
+      "confidence": "interpretation"
+    },
+    {
+      "sha": "5e29d4801687fd87f84ff034e76124490e6b9ccc",
+      "headline": {
+        "en": "Proxy deny rules check decoded paths",
+        "fr": "Les interdictions du proxy contrôlent le chemin décodé",
+        "zh": "代理拒绝规则检查解码后的路径",
+        "ru": "Запреты прокси проверяют декодированный путь"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpProxyServer applies RejectCsv to the decoded resource path rather than relying on its wire representation.",
+        "fr": "THttpProxyServer applique RejectCsv au chemin décodé de la ressource et non à sa représentation sur le réseau.",
+        "zh": "THttpProxyServer 将 RejectCsv 应用于解码后的资源路径，而不是只依赖网络传输表示。",
+        "ru": "THttpProxyServer применяет RejectCsv к декодированному пути ресурса, а не только к его сетевой записи."
+      },
+      "impact": {
+        "en": "Proxy deployments relying on RejectCsv should update and verify that denials match the resources their origins serve.",
+        "fr": "Les déploiements qui s’appuient sur RejectCsv doivent vérifier que les refus correspondent aux ressources servies à l’origine.",
+        "zh": "依赖 RejectCsv 的部署应更新并验证拒绝规则与源站实际提供的资源一致。",
+        "ru": "Прокси с RejectCsv следует обновить и проверить соответствие запретов ресурсам сервера-источника."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Update reverse proxies using RejectCsv and regression-test allow and deny decisions against the resources served by the origin.",
+        "fr": "Mettez à jour les proxys utilisant RejectCsv et retestez les autorisations et refus selon les ressources servies à l’origine.",
+        "zh": "更新使用 RejectCsv 的反向代理，并以源站实际提供的资源回归测试允许和拒绝决策。",
+        "ru": "Обновите прокси с RejectCsv и проверьте разрешения и запреты для ресурсов, реально отдаваемых источником."
+      },
+      "units": [
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.RejectCsv",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "c9ec1a10fb8465aee7c6f2f8eae0a9e9628f7241",
+      "headline": {
+        "en": "ASN.1 readers reject lengths outside the buffer",
+        "fr": "Les lecteurs ASN.1 rejettent les longueurs hors tampon",
+        "zh": "ASN.1 读取器拒绝越界长度",
+        "ru": "Парсеры ASN.1 отклоняют длины за границей буфера"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "AsnDecHeader and AsnNextBuffer compare decoded lengths with remaining bytes using overflow-safe bounds checks.",
+        "fr": "AsnDecHeader et AsnNextBuffer comparent les longueurs aux octets restants sans dépassement arithmétique.",
+        "zh": "AsnDecHeader 和 AsnNextBuffer 以避免算术溢出的方式比较解码长度和剩余字节数。",
+        "ru": "AsnDecHeader и AsnNextBuffer сравнивают длину с остатком буфера без арифметического переполнения."
+      },
+      "impact": {
+        "en": "Delphi/FPC services processing ASN.1 should use the hardened edition build and retest valid certificates and keys.",
+        "fr": "Les services Delphi/FPC qui lisent ASN.1 devraient tester cette version avec leurs certificats et clés valides.",
+        "zh": "处理 ASN.1 的 Delphi/FPC 服务应使用加固版本，并重测有效证书及密钥。",
+        "ru": "Сервисам Delphi/FPC с ASN.1 следует проверить усиленную сборку на действительных сертификатах и ключах."
+      },
+      "action": "review",
+      "units": [
+        "mormot.core.os.security",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed"
+    },
+    {
+      "sha": "a51a8d7d2d69a3b0b1b84625bdd5fc8094c87ab1",
+      "headline": {
+        "en": "WebSocket limits apply to the entire fragmented message",
+        "fr": "La limite WebSocket s’applique au message fragmenté entier",
+        "zh": "WebSocket 限制覆盖整个分片消息",
+        "ru": "Лимит WebSocket применяется ко всему фрагментированному сообщению"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "TWebProcessInFrame checks cumulative fragmented payload against WebSocketsMaxFrameMB, in units of 2²⁰ bytes.",
+        "fr": "TWebProcessInFrame compare la charge cumulée à WebSocketsMaxFrameMB, par unités de 2²⁰ octets.",
+        "zh": "TWebProcessInFrame 将累计分片载荷与 WebSocketsMaxFrameMB 对应的上限比较，单位为 2²⁰ 字节。",
+        "ru": "TWebProcessInFrame сравнивает суммарную нагрузку с WebSocketsMaxFrameMB в единицах по 2²⁰ байт."
+      },
+      "impact": {
+        "en": "Delphi/FPC endpoints can now reject oversized whole messages; check legitimate fragmented traffic against the configured limit.",
+        "fr": "Les points d’accès Delphi/FPC rejettent les messages complets hors limite ; vérifiez le trafic fragmenté légitime.",
+        "zh": "Delphi/FPC 端点会拒绝整条消息超限的输入；请核对合法分片流量的上限。",
+        "ru": "Конечные точки Delphi/FPC отклоняют сообщения сверх лимита; проверьте допустимый фрагментированный трафик."
+      },
+      "action": "review",
+      "units": [
+        "mormot.net.ws.core",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed",
+      "api_changes": [
+        {
+          "symbol": "WebSocketsMaxFrameMB",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "f664803b1fc8c94362e405aef58c68bbf6cfa224",
+      "headline": {
+        "en": "WebSocket parsing rejects invalid extended lengths",
+        "fr": "Le parseur WebSocket rejette les longueurs étendues invalides",
+        "zh": "WebSocket 解析拒绝无效的扩展长度",
+        "ru": "Парсер WebSocket отклоняет неверные расширенные длины"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "TWebProcessInFrame rejects invalid values in the 64-bit length field and uses a widened configured size limit.",
+        "fr": "TWebProcessInFrame rejette les valeurs invalides du champ de longueur 64 bits et élargit le calcul de la limite configurée.",
+        "zh": "TWebProcessInFrame 拒绝 64 位长度字段中的无效值，并用更宽的数值类型计算配置上限。",
+        "ru": "TWebProcessInFrame отклоняет неверные значения 64-битного поля и рассчитывает лимит в расширенном типе."
+      },
+      "impact": {
+        "en": "Delphi/FPC services accepting WebSocket traffic should adopt the hardened frame parser after regression testing.",
+        "fr": "Les services Delphi/FPC qui acceptent du trafic WebSocket devraient adopter le parseur durci après tests.",
+        "zh": "接收 WebSocket 流量的 Delphi/FPC 服务应在回归测试后采用加固解析器。",
+        "ru": "Сервисам Delphi/FPC с WebSocket стоит перейти на усиленный парсер после проверки регрессий."
+      },
+      "action": "upgrade-recommended",
+      "action_detail": {
+        "en": "Stage the final frame parser; exercise normal large and fragmented WebSocket messages before rollout.",
+        "fr": "Testez le parseur final avec vos messages WebSocket volumineux et fragmentés légitimes avant déploiement.",
+        "zh": "部署前在预发布环境测试最终解析器对正常大型和分片 WebSocket 消息的处理。",
+        "ru": "Проверьте итоговый парсер на штатных больших и фрагментированных сообщениях WebSocket до развёртывания."
+      },
+      "units": [
+        "mormot.net.ws.core",
+        "test.net.proto"
+      ],
+      "confidence": "confirmed"
+    }
+  ]
+}
