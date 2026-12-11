@@ -1,0 +1,1178 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-10",
+  "edition_title": {
+    "en": "Native reverse proxies gain virtual hosts and ACME",
+    "fr": "Le proxy inverse natif gagne les hôtes virtuels et ACME",
+    "zh": "原生反向代理新增虚拟主机和 ACME",
+    "ru": "Встроенный обратный прокси получил виртуальные хосты и ACME"
+  },
+  "intro": {
+    "en": "The native reverse proxy can serve separate HTTPS hosts with their own routes, certificates and client-certificate policies. OpenSSL-backed hosts can also use ACME HTTP-01. Delphi and FPC teams should also look at the Argon2id challenge limits and the protection against overwriting invalid settings files.",
+    "fr": "Le proxy inverse natif peut servir plusieurs hôtes HTTPS ayant leurs propres routes, certificats et politiques de certificats clients. Les hôtes sous OpenSSL peuvent aussi utiliser ACME HTTP-01. Côté Delphi et FPC, surveiller également les limites des défis Argon2id et la protection des fichiers de configuration invalides.",
+    "zh": "原生反向代理可服务多个 HTTPS 主机，各自使用独立的路由、证书与客户端证书策略。使用 OpenSSL 的主机还可使用 ACME HTTP-01。Delphi 和 FPC 团队也应关注 Argon2id 质询限制，以及防止覆盖无效配置文件的保护。",
+    "ru": "Встроенный обратный прокси обслуживает HTTPS-хосты с отдельными маршрутами, сертификатами и правилами клиентских сертификатов. Хосты на OpenSSL могут использовать ACME HTTP-01. Командам Delphi и FPC также стоит учесть ограничения проверок Argon2id и защиту неверных файлов настроек от перезаписи."
+  },
+  "tldr": {
+    "en": [
+      "Virtual hosts select certificates by SNI and check HTTP Host on every request.",
+      "OpenSSL-backed ACME hosts can start with the HTTPS certificate still pending.",
+      "REST clients cap Argon2id challenges at 256 MiB and six passes by default.",
+      "Failed settings loads no longer permit overwriting the original file."
+    ],
+    "fr": [
+      "Les hôtes virtuels choisissent les certificats par SNI et contrôlent Host à chaque requête.",
+      "Les hôtes ACME sous OpenSSL peuvent démarrer avant la première émission du certificat HTTPS.",
+      "Les clients REST limitent par défaut les défis Argon2id à 256 Mio et six passes.",
+      "Après un échec de chargement, l’enregistrement ne peut plus écraser le fichier d’origine."
+    ],
+    "zh": [
+      "虚拟主机按 SNI 选择证书并逐个请求校验 HTTP Host。",
+      "使用 OpenSSL 的 ACME 主机可在 HTTPS 证书尚未签发时启动。",
+      "REST 客户端默认将 Argon2id 质询限制为 256 MiB 和六轮。",
+      "配置加载失败后不再允许覆盖原文件。"
+    ],
+    "ru": [
+      "Виртуальные хосты выбирают сертификаты по SNI и проверяют Host в каждом запросе.",
+      "Хосты ACME на OpenSSL могут запускаться до выпуска первого HTTPS-сертификата.",
+      "REST-клиенты по умолчанию ограничивают проверки Argon2id до 256 МиБ и шести проходов.",
+      "После сбоя загрузки сохранение больше не затирает исходный файл."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "For staging, test the edition tip, build 2.4.18663, rather than stopping at the first Argon2id, proxy or TOML commit: this batch includes their follow-up fixes. No later successor is recorded in the payload. Before rollout, check SNI and client-CA policy, rejected MCF challenges and preservation of invalid settings. Do not treat the edition tip as a tested release.",
+    "fr": "En préproduction, tester la tête de l’édition, build 2.4.18663, plutôt que les premiers commits Argon2id, proxy ou TOML : les correctifs de suivi sont dans le lot. Aucun successeur ultérieur n’est indiqué. Avant déploiement, vérifier SNI et AC clientes, le rejet des défis MCF et la conservation des configurations invalides. Ce build n’est pas présenté comme une version testée.",
+    "zh": "先在预发布环境测试本期末尾构建 2.4.18663；不要停在首个 Argon2id、代理或 TOML 提交，本批次已包含后续修复。原始数据未记录更晚的继任提交。上线前检查 SNI、客户端 CA 策略、MCF 质询拒绝及无效配置保留。不要将本期末尾构建视为经测试的发行版。",
+    "ru": "На стенде проверяйте конец выпуска, сборку 2.4.18663: в неё входят последующие исправления Argon2id, прокси и TOML. В исходных данных нет сведений о более поздней замене. Перед внедрением проверьте SNI, политику клиентских УЦ, отклонение проверок MCF и сохранность неверных настроек. Эта сборка не заявлена как протестированный релиз."
+  },
+  "notes": {
+    "en": "This is a source review. No Delphi/FPC build, production TLS handshake or live certificate issuance was run for this edition.",
+    "fr": "Cette revue porte sur le code. Aucune compilation Delphi/FPC, négociation TLS en production ou émission réelle de certificat n’a été exécutée pour cette édition.",
+    "zh": "本期为源代码审查，未执行 Delphi/FPC 构建、生产 TLS 握手或真实证书签发。",
+    "ru": "Это обзор исходников. Сборка Delphi/FPC, рабочий TLS-обмен и выпуск сертификатов не запускались."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "HTTPS virtual hosts and certificate issuance",
+        "fr": "Hôtes virtuels HTTPS et émission de certificats",
+        "zh": "HTTPS 虚拟主机与证书签发",
+        "ru": "Виртуальные HTTPS-хосты и выпуск сертификатов"
+      },
+      "summary": {
+        "en": "Routing and TLS credentials are scoped per SNI host; OpenSSL ACME can use an auxiliary HTTP listener.",
+        "fr": "Les routes et les certificats TLS sont associés à chaque hôte SNI ; ACME sous OpenSSL peut utiliser un port HTTP auxiliaire.",
+        "zh": "路由与 TLS 凭据按 SNI 主机划分；OpenSSL ACME 可使用辅助 HTTP 监听器。",
+        "ru": "Маршруты и TLS-учётные данные привязаны к SNI-хосту; ACME на OpenSSL использует дополнительный порт HTTP。"
+      },
+      "shas": [
+        "6e0fbffeba8fb8a308b35a1a53340444feb6c170",
+        "dee95e99520576fbead7221bb47c3dec7c955b74",
+        "904117d787a7519556f2cd70ee67f2f035d745ac",
+        "21ab0588c4452d0ecd1baf1ebc033b5b64ff157e",
+        "a1fec983a9f1a29b4907a74bbc7f38991922bebd",
+        "5663ab7f724d2009daa704a6b5172157d09e942d"
+      ]
+    },
+    {
+      "title": {
+        "en": "Argon2id authentication",
+        "fr": "Authentification Argon2id",
+        "zh": "Argon2id 认证",
+        "ru": "Аутентификация Argon2id"
+      },
+      "summary": {
+        "en": "The provider-backed hash adds a modular crypt format; the subsequent REST change bounds untrusted challenge cost.",
+        "fr": "Le hachage via fournisseur ajoute un format Modular Crypt ; la révision REST suivante borne le coût des défis non fiables.",
+        "zh": "由提供程序实现的哈希新增 Modular Crypt 格式；后续 REST 修订限制不受信的质询成本。",
+        "ru": "Хеширование через провайдер добавляет формат Modular Crypt; следующее изменение REST ограничивает стоимость недоверенных проверок."
+      },
+      "shas": [
+        "69a624f0306f81e75d1e0b6ccc8e0931764da2d8",
+        "48259e13da5ab763ddf46b5b90d87168666bf129"
+      ]
+    },
+    {
+      "title": {
+        "en": "Settings and TOML compatibility",
+        "fr": "Configuration et compatibilité TOML",
+        "zh": "配置与 TOML 兼容性",
+        "ru": "Настройки и совместимость TOML"
+      },
+      "summary": {
+        "en": "TOML support is followed by write protection for rejected input and a fix for adding missing INI sections.",
+        "fr": "La prise en charge TOML est suivie d’une protection des entrées rejetées et d’un correctif pour ajouter les sections INI absentes.",
+        "zh": "TOML 支持之后新增拒绝输入的写入保护，并修复了缺失 INI 节的添加。",
+        "ru": "За поддержкой TOML следуют защита отклонённых файлов и исправление добавления отсутствующих секций INI."
+      },
+      "shas": [
+        "28d2bf18e45de9ef1ce9c7c6ca6b674aa1007a57",
+        "f46a1edc3907888f3f5b459366037430f1b56053",
+        "6fab8dd255ee6b332670904a61e368000a886106"
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "sha": "5663ab7f724d2009daa704a6b5172157d09e942d",
+      "headline": {
+        "en": "ACME-managed proxy hosts can start without certificates",
+        "fr": "Les hôtes proxy gérés par ACME peuvent démarrer sans certificat",
+        "zh": "由 ACME 管理的代理主机可以在没有证书时启动",
+        "ru": "Прокси-хосты под управлением ACME могут запускаться без сертификатов"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.net.acme adds TAcmeHttpProxySettings and TAcmeHttpProxyServer; WAPT adopts them on OpenSSL builds.",
+        "fr": "mormot.net.acme ajoute TAcmeHttpProxySettings et TAcmeHttpProxyServer ; WAPT les utilise avec OpenSSL.",
+        "zh": "mormot.net.acme 新增 TAcmeHttpProxySettings 和 TAcmeHttpProxyServer；WAPT 在 OpenSSL 构建中采用这两个类。",
+        "ru": "mormot.net.acme добавляет TAcmeHttpProxySettings и TAcmeHttpProxyServer; WAPT использует их в сборках с OpenSSL."
+      },
+      "impact": {
+        "en": "An ACME-managed host can serve HTTP-01 while rejecting TLS until its first certificate loads. Other hosts retain their own certificates and client CA policies.",
+        "fr": "Un hôte géré peut servir HTTP-01 tout en refusant TLS jusqu’au chargement du premier certificat. Les autres hôtes conservent leurs certificats et leurs politiques d’AC clientes.",
+        "zh": "受管主机可响应 HTTP-01，但首次加载证书前拒绝 TLS。其他主机保留自己的证书与客户端 CA 策略。",
+        "ru": "Управляемый хост обслуживает HTTP-01, но отклоняет TLS до загрузки первого сертификата. Другие хосты сохраняют свои сертификаты и политики клиентских УЦ."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Test first issuance, renewal and client-CA enforcement in staging.",
+        "fr": "Tester la première émission, le renouvellement et la validation par l’AC cliente en préproduction.",
+        "zh": "在预发布环境测试首次签发、续签和客户端 CA 校验。",
+        "ru": "Проверьте первый выпуск, обновление и правила клиентских УЦ в тестовом окружении."
+      },
+      "units": [
+        "mormot.net.acme",
+        "mormot.net.proxy"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TAcmeHttpProxySettings",
+          "change": "added"
+        },
+        {
+          "symbol": "TAcmeHttpProxyServer",
+          "change": "added"
+        },
+        {
+          "symbol": "TAcmeProxySettings",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "a1fec983a9f1a29b4907a74bbc7f38991922bebd",
+      "headline": {
+        "en": "WAPT can renew per-host certificates without taking over SNI",
+        "fr": "WAPT peut renouveler les certificats par hôte sans prendre la main sur SNI",
+        "zh": "WAPT 可按主机续签证书而不接管 SNI",
+        "ru": "WAPT может обновлять сертификаты хостов, не перехватывая SNI"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "WAPT adds an OpenSSL-only ACME configuration; TAcmeLetsEncryptServer.CreateAsync accepts an optional renewal callback that leaves TLS selection with the proxy.",
+        "fr": "WAPT ajoute une configuration ACME réservée à OpenSSL ; TAcmeLetsEncryptServer.CreateAsync accepte un rappel de renouvellement facultatif qui laisse le proxy sélectionner les certificats TLS.",
+        "zh": "WAPT 新增仅适用于 OpenSSL 的 ACME 配置；TAcmeLetsEncryptServer.CreateAsync 接受可选的续签回调，仍由代理选择 TLS 证书。",
+        "ru": "WAPT добавляет настройки ACME для OpenSSL; TAcmeLetsEncryptServer.CreateAsync принимает необязательный обработчик обновления, оставляя выбор TLS прокси."
+      },
+      "impact": {
+        "en": "At this revision the WAPT example still requires initial certificates. New TLS connections can use renewed credentials without switching the TLS backend.",
+        "fr": "À cette révision, l’exemple WAPT exige encore des certificats initiaux. Les nouvelles connexions TLS peuvent utiliser les certificats renouvelés sans changer de moteur TLS.",
+        "zh": "此版本的 WAPT 示例仍需初始证书。新 TLS 连接可使用续签后的证书，无须更换 TLS 后端。",
+        "ru": "В этой ревизии примеру WAPT ещё нужны начальные сертификаты. Новые TLS-соединения могут использовать обновлённые учётные данные без смены TLS-бэкенда."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.acme"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TOnAcmeCertificateRenewed",
+          "change": "added"
+        },
+        {
+          "symbol": "TAcmeLetsEncryptServer.CreateAsync",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "21ab0588c4452d0ecd1baf1ebc033b5b64ff157e",
+      "headline": {
+        "en": "ACME can share an existing asynchronous HTTPS server",
+        "fr": "ACME peut réutiliser un serveur HTTPS asynchrone existant",
+        "zh": "ACME 可复用现有异步 HTTPS 服务器",
+        "ru": "ACME может использовать существующий асинхронный HTTPS-сервер"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAcmeLetsEncryptServer.CreateAsync attaches HTTP-01 and redirects using THttpAsyncServer.AddHttpPort; the port API adds idle and owner parameters.",
+        "fr": "TAcmeLetsEncryptServer.CreateAsync raccorde HTTP-01 et les redirections via THttpAsyncServer.AddHttpPort, qui reçoit aussi des paramètres de rappel d’inactivité et de propriétaire.",
+        "zh": "TAcmeLetsEncryptServer.CreateAsync 通过 THttpAsyncServer.AddHttpPort 接入 HTTP-01 和重定向；端口 API 同时新增空闲回调和所有者参数。",
+        "ru": "TAcmeLetsEncryptServer.CreateAsync подключает HTTP-01 и перенаправления через THttpAsyncServer.AddHttpPort; у метода появились параметры обработчика простоя и владельца."
+      },
+      "impact": {
+        "en": "OpenSSL-backed Delphi/FPC services can handle challenges on a second listener. On successful attachment the HTTPS server owns the ACME instance.",
+        "fr": "Les services Delphi/FPC sous OpenSSL peuvent traiter les défis sur un second point d’écoute. Après raccordement, le serveur HTTPS possède l’instance ACME.",
+        "zh": "使用 OpenSSL 的 Delphi/FPC 服务可在第二监听端口处理质询。连接成功后，ACME 实例归 HTTPS 服务器所有。",
+        "ru": "Службы Delphi/FPC с OpenSSL могут обрабатывать проверки на втором порту. После подключения экземпляр ACME принадлежит HTTPS-серверу."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Test a separate HTTP-01 listener, redirects and shutdown under OpenSSL.",
+        "fr": "Tester le port HTTP-01 séparé, les redirections et l’arrêt sous OpenSSL.",
+        "zh": "在 OpenSSL 下测试独立 HTTP-01 端口、重定向与关闭。",
+        "ru": "Проверьте отдельный порт HTTP-01, перенаправления и остановку с OpenSSL."
+      },
+      "units": [
+        "mormot.net.acme",
+        "mormot.net.async",
+        "mormot.net.proxy"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TAcmeLetsEncryptServer.CreateAsync",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncServer.AddHttpPort",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "904117d787a7519556f2cd70ee67f2f035d745ac",
+      "headline": {
+        "en": "The auxiliary HTTP listener drains its one response before closing",
+        "fr": "Le port HTTP auxiliaire termine sa réponse avant de fermer",
+        "zh": "辅助 HTTP 监听器发送完唯一响应后再关闭",
+        "ru": "Вспомогательный HTTP-порт отправляет ответ перед закрытием"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.net.async pauses reads after the simple-port callback and lets AfterWrite close after sending, even if requests arrived pipelined.",
+        "fr": "mormot.net.async suspend les lectures après le rappel du port auxiliaire et laisse AfterWrite fermer après l’envoi, même en cas de requêtes enchaînées.",
+        "zh": "mormot.net.async 在辅助端口回调后暂停读取，即使收到流水线请求，也由 AfterWrite 在发送完成后关闭。",
+        "ru": "mormot.net.async приостанавливает чтение после обработчика вспомогательного порта; AfterWrite закрывает соединение после отправки даже при конвейерных запросах."
+      },
+      "impact": {
+        "en": "Delphi/FPC services using AddHttpPort get a single complete response on this listener rather than processing a second request or closing during output.",
+        "fr": "Les services Delphi/FPC utilisant AddHttpPort obtiennent une réponse complète sur ce port, sans traiter une seconde requête ni fermer pendant l’envoi.",
+        "zh": "使用 AddHttpPort 的 Delphi/FPC 服务在该端口发送一条完整响应，不再处理第二条请求或在发送中关闭。",
+        "ru": "Службы Delphi/FPC с AddHttpPort отправляют один полный ответ, не переходя ко второму запросу и не закрывая соединение во время вывода."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "51c682e63f6a383a91a5bf8c51dd676356ce7bae",
+      "headline": {
+        "en": "Failed TCP relay setup releases the temporary client",
+        "fr": "Un échec d’ouverture de relais TCP libère le client temporaire",
+        "zh": "TCP 中继建立失败时释放临时客户端",
+        "ru": "При сбое запуска TCP-реле временный клиент освобождается"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "mormot.net.async ensures relay acceptance clears its temporary client in finally and checks tracked connections before admitting relay or secondary sockets.",
+        "fr": "mormot.net.async libère le client temporaire du relais dans finally et vérifie les connexions suivies avant d’admettre les sockets du relais ou du port auxiliaire.",
+        "zh": "mormot.net.async 在 finally 中释放中继的临时客户端，并在接收中继或辅助套接字前检查已跟踪的连接。",
+        "ru": "mormot.net.async освобождает временный клиент реле в finally и проверяет учтённые соединения перед приёмом сокетов реле или вспомогательного порта."
+      },
+      "impact": {
+        "en": "Long-lived Delphi/FPC TCP relays avoid retaining the temporary client when upstream setup fails before ownership transfers.",
+        "fr": "Les relais TCP Delphi/FPC de longue durée ne conservent plus le client temporaire quand la connexion amont échoue avant le transfert de propriété.",
+        "zh": "长时间运行的 Delphi/FPC TCP 中继在上游连接于所有权转移前失败时，不再保留临时客户端。",
+        "ru": "Долго работающие TCP-реле на Delphi/FPC не удерживают временный клиент при сбое подключения к серверу до передачи владения."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Test failed upstream connection setup under repeated relay traffic.",
+        "fr": "Tester les échecs de connexion amont répétés sur le relais.",
+        "zh": "测试中继流量下反复连接上游失败的情况。",
+        "ru": "Проверьте повторные сбои подключения к серверу под нагрузкой на реле."
+      },
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "b86113a3f51a76df29744716a342faeee0696031",
+      "headline": {
+        "en": "Socket close timing changes for the keep-alive regression",
+        "fr": "La temporisation de fermeture change pour la régression keep-alive",
+        "zh": "为应对 keep-alive 回归而调整套接字关闭时机",
+        "ru": "Изменена задержка закрытия сокета из-за регрессии keep-alive"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpServer applies SetLinger(-1); TCrtSocket uses background close on Windows and restores the five-second linger on other platforms.",
+        "fr": "THttpServer applique SetLinger(-1) ; TCrtSocket ferme en arrière-plan sous Windows et rétablit le délai de cinq secondes ailleurs.",
+        "zh": "THttpServer 调用 SetLinger(-1)；TCrtSocket 在 Windows 上后台关闭，在其他平台恢复五秒的 linger。",
+        "ru": "THttpServer применяет SetLinger(-1); TCrtSocket закрывается в фоне на Windows, а на других платформах возвращает пятисекундную задержку."
+      },
+      "impact": {
+        "en": "This attempts to address a THttpServer keep-alive regression. Check response delivery and close behavior on the backend’s actual socket platform.",
+        "fr": "Il s’agit d’une tentative de correction d’une régression keep-alive de THttpServer. Vérifier la réception des réponses et la fermeture sur la plateforme cible.",
+        "zh": "这是对 THttpServer keep-alive 回归的尝试修复。请在后端实际运行平台上检查响应送达与关闭行为。",
+        "ru": "Это попытка устранить регрессию keep-alive в THttpServer. Проверьте доставку ответов и закрытие соединений на целевой платформе."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "action_detail": {
+        "en": "Retest keep-alive and delivery of the final response on Windows and POSIX targets you support.",
+        "fr": "Retester le keep-alive et la remise de la dernière réponse sur vos cibles Windows et POSIX.",
+        "zh": "在支持的 Windows 和 POSIX 目标上复测 keep-alive 及最后一条响应的送达。",
+        "ru": "Повторно проверьте keep-alive и доставку последнего ответа на поддерживаемых Windows и POSIX."
+      },
+      "units": [
+        "mormot.net.server",
+        "mormot.net.sock"
+      ]
+    },
+    {
+      "sha": "dee95e99520576fbead7221bb47c3dec7c955b74",
+      "headline": {
+        "en": "Async HTTP gains a second listener for simple responses",
+        "fr": "Le serveur HTTP asynchrone gagne un port pour les réponses simples",
+        "zh": "异步 HTTP 新增用于简单响应的第二监听端口",
+        "ru": "Асинхронный HTTP-сервер получил второй порт для простых ответов"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpAsyncServer.AddHttpPort binds an extra plain HTTP listener; shared acceptance serves main, secondary and relay sockets. HttpParseHostAuthority uses var outputs.",
+        "fr": "THttpAsyncServer.AddHttpPort ouvre un port HTTP non chiffré ; l’acceptation est partagée entre les sockets principaux, auxiliaires et de relais. HttpParseHostAuthority utilise des sorties var.",
+        "zh": "THttpAsyncServer.AddHttpPort 绑定额外的明文 HTTP 端口；主端口、辅助端口与中继套接字共用接收逻辑。HttpParseHostAuthority 使用 var 输出。",
+        "ru": "THttpAsyncServer.AddHttpPort открывает дополнительный порт HTTP без TLS; основной, дополнительный и релейный сокеты используют общую логику приёма. Выходные параметры HttpParseHostAuthority стали var."
+      },
+      "impact": {
+        "en": "Delphi/FPC async services can serve a small synchronous callback separately from the main listener. Existing typed references to HttpParseHostAuthority should be checked.",
+        "fr": "Les services asynchrones Delphi/FPC peuvent exécuter un petit rappel synchrone sur un port distinct. Vérifier les références typées à HttpParseHostAuthority.",
+        "zh": "Delphi/FPC 异步服务可在独立端口调用轻量同步回调。应检查对 HttpParseHostAuthority 的有类型引用。",
+        "ru": "Асинхронные службы Delphi/FPC могут вызывать короткий синхронный обработчик на отдельном порту. Проверьте типизированные ссылки на HttpParseHostAuthority."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Review AddHttpPort callbacks and typed references to HttpParseHostAuthority.",
+        "fr": "Vérifier les rappels AddHttpPort et les références typées à HttpParseHostAuthority.",
+        "zh": "检查 AddHttpPort 回调与 HttpParseHostAuthority 的有类型引用。",
+        "ru": "Проверьте обработчики AddHttpPort и типизированные ссылки на HttpParseHostAuthority."
+      },
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncServer.AddHttpPort",
+          "change": "added"
+        },
+        {
+          "symbol": "TOnHttpAsyncSimpleRequest",
+          "change": "added"
+        },
+        {
+          "symbol": "HttpParseHostAuthority",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "357100fd5cbc4eab9d196d8d1142d1bda78f2c9b",
+      "headline": {
+        "en": "A socket helper wakes blocked TCP and Unix accept loops",
+        "fr": "Un utilitaire réveille les boucles d’acceptation TCP et Unix bloquées",
+        "zh": "新增助手唤醒阻塞的 TCP 和 Unix accept 循环",
+        "ru": "Новый метод пробуждает ожидающий приём TCP- и Unix-сокетов"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "TCrtSocket.ReleaseSocket opens a companion connection to wake a bound TCP or Unix listener. The async and blocking server shutdown paths use it.",
+        "fr": "TCrtSocket.ReleaseSocket ouvre une connexion auxiliaire pour réveiller un point d’écoute TCP ou Unix lié. Les serveurs asynchrones et bloquants l’utilisent à l’arrêt.",
+        "zh": "TCrtSocket.ReleaseSocket 建立辅助连接以唤醒已绑定的 TCP 或 Unix 监听器。异步与阻塞服务器关闭时使用它。",
+        "ru": "TCrtSocket.ReleaseSocket открывает вспомогательное соединение, чтобы разбудить привязанный TCP- или Unix-сокет. Метод используется при остановке обоих типов серверов."
+      },
+      "impact": {
+        "en": "Custom Delphi/FPC listeners can wake Accept on shutdown. Callers must close a returned socket; UDP retains its separate wake path.",
+        "fr": "Les serveurs Delphi/FPC personnalisés peuvent débloquer Accept à l’arrêt. Fermer le socket retourné ; UDP conserve son mécanisme séparé.",
+        "zh": "自定义 Delphi/FPC 监听器可在关闭时唤醒 Accept。调用方必须关闭返回的套接字；UDP 仍使用独立机制。",
+        "ru": "Собственные серверы Delphi/FPC могут разблокировать Accept при остановке. Возвращённый сокет нужно закрыть; у UDP отдельный механизм."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.server",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TCrtSocket.ReleaseSocket",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "2be041c8e80edc1f0bc0b0d3ade3360c62d427d2",
+      "headline": {
+        "en": "LDAP JSON export avoids a temporary Variant on Delphi 2010",
+        "fr": "L’export JSON LDAP évite un Variant intermédiaire sous Delphi 2010",
+        "zh": "LDAP JSON 导出在 Delphi 2010 上避免临时 Variant",
+        "ru": "Экспорт LDAP в JSON обходится без временного Variant в Delphi 2010"
+      },
+      "category": "compat",
+      "severity": "low",
+      "what_changed": {
+        "en": "TLdapResultList.GetJson fills TDocVariantData directly; GetJson and GetVariant now declare their Options parameter const.",
+        "fr": "TLdapResultList.GetJson remplit directement TDocVariantData ; GetJson et GetVariant déclarent désormais Options en const.",
+        "zh": "TLdapResultList.GetJson 直接填充 TDocVariantData；GetJson 和 GetVariant 现在将 Options 声明为 const。",
+        "ru": "TLdapResultList.GetJson заполняет TDocVariantData напрямую; параметр Options в GetJson и GetVariant теперь объявлен const."
+      },
+      "impact": {
+        "en": "This works around a Delphi 2010 issue while retaining the same JSON format options for LDAP clients.",
+        "fr": "Cela contourne un problème de Delphi 2010 tout en conservant les mêmes options de format JSON pour les clients LDAP.",
+        "zh": "这绕开了 Delphi 2010 的问题，同时保留 LDAP 客户端原有的 JSON 格式选项。",
+        "ru": "Это обходит проблему Delphi 2010, сохраняя прежние параметры формата JSON у LDAP-клиентов."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.ldap"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TLdapResultList.GetJson",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "TLdapResultList.GetVariant",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "cf4f5af5dc8d17d2265503174cd51974b56af1b3",
+      "headline": {
+        "en": "Argon2id parsing uses explicit pointer and size types",
+        "fr": "L’analyse Argon2id explicite les types de pointeurs et de tailles",
+        "zh": "Argon2id 解析显式指定指针和长度类型",
+        "ru": "Разбор Argon2id уточняет типы указателей и размеров"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "mormot.crypt.secure adjusts pointer arithmetic and casts used in MCF checksum parsing and comparison.",
+        "fr": "mormot.crypt.secure ajuste les conversions de types et l’arithmétique des pointeurs lors du traitement des sommes MCF.",
+        "zh": "mormot.crypt.secure 调整 MCF 校验值解析、比较中的指针运算与类型转换。",
+        "ru": "mormot.crypt.secure уточняет арифметику указателей и преобразования типов при разборе и сравнении контрольных сумм MCF."
+      },
+      "impact": {
+        "en": "Delphi compiler hint cleanup; the diff shows no intended change to stored password formats or application APIs.",
+        "fr": "Nettoyage d’avertissements Delphi ; aucune modification prévue du format des mots de passe stockés ou des API applicatives.",
+        "zh": "这是 Delphi 编译器提示清理；差异未显示密码存储格式或应用 API 有预期变化。",
+        "ru": "Устранены подсказки компилятора Delphi; изменения форматов хранения паролей и API приложения не предусмотрены."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.secure"
+      ]
+    },
+    {
+      "sha": "48259e13da5ab763ddf46b5b90d87168666bf129",
+      "headline": {
+        "en": "REST clients bound the cost of Argon2id challenges",
+        "fr": "Les clients REST limitent le coût des défis Argon2id",
+        "zh": "REST 客户端限制 Argon2id 质询的成本",
+        "ru": "REST-клиенты ограничивают стоимость проверок Argon2id"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "ModularCryptHashChallenge caps untrusted Argon2id challenges at 256 MiB and six passes by default. TAuthUser.SetPassword raises without replacing the old hash if the KDF fails.",
+        "fr": "ModularCryptHashChallenge limite par défaut les défis Argon2id non fiables à 256 Mio et six passes. TAuthUser.SetPassword lève une exception sans remplacer l’ancien hachage si la KDF échoue.",
+        "zh": "ModularCryptHashChallenge 默认将不受信的 Argon2id 质询限制为 256 MiB 和六轮。KDF 失败时 TAuthUser.SetPassword 抛出异常且不替换旧哈希。",
+        "ru": "ModularCryptHashChallenge по умолчанию ограничивает недоверенные проверки Argon2id до 256 МиБ и шести проходов. При сбое KDF TAuthUser.SetPassword выдаёт исключение и сохраняет старый хеш."
+      },
+      "impact": {
+        "en": "Delphi/FPC REST clients reject unsupported or over-budget challenges rather than downgrading. Local verification does not use these caps; client-side Argon2id needs a compatible provider.",
+        "fr": "Les clients REST Delphi/FPC refusent les défis non pris en charge ou trop coûteux sans repli. La vérification locale n’a pas ces limites ; Argon2id côté client exige un fournisseur compatible.",
+        "zh": "Delphi/FPC REST 客户端拒绝不支持或超预算的质询，不会降级。自有哈希的本地验证不受这些限制；客户端 Argon2id 需要兼容提供程序。",
+        "ru": "REST-клиенты Delphi/FPC отклоняют неподдерживаемые или дорогие проверки без перехода на более слабый режим. Локальная проверка не ограничена; клиенту Argon2id нужен совместимый провайдер."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Check KDF support on client machines and test rejected challenges and failed password updates.",
+        "fr": "Vérifier la KDF sur les postes clients et tester les défis rejetés et les échecs de mise à jour des mots de passe.",
+        "zh": "检查客户端的 KDF 支持，并测试质询被拒绝和密码更新失败时的行为。",
+        "ru": "Проверьте поддержку KDF у клиентов, отклонение проверок и сбои обновления пароля."
+      },
+      "units": [
+        "mormot.crypt.openssl",
+        "mormot.crypt.secure",
+        "mormot.lib.openssl11",
+        "mormot.rest.client",
+        "mormot.rest.core",
+        "mormot.rest.server"
+      ],
+      "api_changes": [
+        {
+          "symbol": "ModularCryptHashChallenge",
+          "change": "added"
+        },
+        {
+          "symbol": "MCF_ARGON2_MAX_MEMORY",
+          "change": "added"
+        },
+        {
+          "symbol": "MCF_ARGON2_MAX_ITERATIONS",
+          "change": "added"
+        },
+        {
+          "symbol": "TRestServer.AuthFakeMcf",
+          "change": "added"
+        },
+        {
+          "symbol": "TRestServer.AuthFakeMcfMutualAuth",
+          "change": "added"
+        },
+        {
+          "symbol": "TAuthUser.SetPassword",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "fbdb32d12c6bbcc67bafb6510da2fea3be0154a1",
+      "headline": {
+        "en": "Coverage runs suppress expected exception noise",
+        "fr": "La couverture tait les exceptions attendues",
+        "zh": "覆盖测试不再记录预期异常",
+        "ru": "Проверки покрытия не журналируют ожидаемые исключения"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "Tests filter expected exceptions per thread and adapt assertions to older Delphi and Wine; the core log change is a comment.",
+        "fr": "Les tests filtrent les exceptions attendues par thread et adaptent les assertions à Delphi ancien et Wine ; seul un commentaire change dans le journaliseur.",
+        "zh": "测试按线程过滤预期异常，并适配旧版 Delphi 和 Wine；核心日志单元只改了注释。",
+        "ru": "Тесты фильтруют ожидаемые исключения по потоку и адаптируют проверки к старому Delphi и Wine; в журналировании изменён только комментарий."
+      },
+      "impact": {
+        "en": "No application behavior change; this affects how the regression suite runs and reports expected failures.",
+        "fr": "Aucun changement applicatif ; seuls l’exécution des tests et le signalement des échecs attendus changent.",
+        "zh": "应用行为不变；仅影响回归套件的运行以及预期失败的报告。",
+        "ru": "Поведение приложения не меняется; изменения касаются запуска тестов и отчётов об ожидаемых сбоях."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.log"
+      ]
+    },
+    {
+      "sha": "fa711a18906a12829cecbff79e8c8771ddde29c3",
+      "headline": {
+        "en": "Legacy Delphi gets a guarded return-address fallback",
+        "fr": "L’ancien Delphi obtient un repli sûr pour l’adresse de retour",
+        "zh": "旧版 Delphi 的返回地址读取新增保护",
+        "ru": "В старом Delphi чтение адреса возврата получило проверки"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The Win32 fallback for ReturnAddress checks the frame pointer before reading it; GetCardinalValue is inlined only by FPC.",
+        "fr": "Le repli Win32 de ReturnAddress vérifie le pointeur de cadre avant lecture ; seul FPC intègre GetCardinalValue en ligne.",
+        "zh": "Win32 的 ReturnAddress 回退实现先验证帧指针；GetCardinalValue 仅在 FPC 中内联。",
+        "ru": "Резервная реализация ReturnAddress для Win32 проверяет указатель кадра; GetCardinalValue встраивается только в FPC."
+      },
+      "impact": {
+        "en": "Pre-XE2 Delphi Win32 avoids reading an implausible frame address and falls back to the immediate return address.",
+        "fr": "Delphi Win32 antérieur à XE2 évite une adresse de cadre incohérente et se replie sur l’adresse de retour directe.",
+        "zh": "XE2 之前的 Delphi Win32 避免读取不可信的帧地址，改用直接返回地址。",
+        "ru": "Delphi Win32 до XE2 не читает неправдоподобный адрес кадра, а использует непосредственный адрес возврата."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.base"
+      ],
+      "api_changes": [
+        {
+          "symbol": "ReturnAddress",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "6fab8dd255ee6b332670904a61e368000a886106",
+      "headline": {
+        "en": "Missing INI sections stay writable; TOML still rejects null arrays",
+        "fr": "Une section INI absente reste inscriptible ; TOML refuse toujours les tableaux avec null",
+        "zh": "INI 缺少节仍可写；TOML 仍拒绝含 null 的数组",
+        "ru": "Отсутствующую секцию INI можно добавить; TOML по-прежнему отклоняет null в массивах"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.core.fmt distinguishes a missing INI section from a rejected load and checks dereferenced TOML array items before treating them as tables.",
+        "fr": "mormot.core.fmt distingue une section INI absente d’un chargement rejeté et contrôle les éléments TOML déréférencés avant de les traiter comme tables.",
+        "zh": "mormot.core.fmt 区分 INI 节不存在和加载被拒绝，并在将 TOML 数组项视为表之前检查解引用结果。",
+        "ru": "mormot.core.fmt отличает отсутствие секции INI от отказа загрузки и проверяет разыменованные элементы TOML перед обработкой как таблиц."
+      },
+      "impact": {
+        "en": "TSynJsonFileSettings can add a missing section to a readable INI without bypassing protection for rejected input. TOML cannot serialize null array members.",
+        "fr": "TSynJsonFileSettings peut ajouter une section manquante à un INI lisible sans contourner la protection des entrées rejetées. TOML n’écrit pas les éléments de tableau null.",
+        "zh": "TSynJsonFileSettings 可向可读的 INI 添加缺失的节，又不会绕过对被拒绝输入的保护。TOML 不能序列化 null 数组项。",
+        "ru": "TSynJsonFileSettings может добавить отсутствующую секцию в читаемый INI, сохраняя защиту отклонённых входных данных. TOML не сериализует null в массивах."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Test adding a missing INI section and rejecting TOML output with null array items.",
+        "fr": "Tester l’ajout d’une section INI et le refus d’écrire un tableau TOML avec des éléments null.",
+        "zh": "测试添加缺失的 INI 节以及拒绝写入含 null 数组项的 TOML。",
+        "ru": "Проверьте добавление отсутствующей секции INI и отказ записи массива TOML с null."
+      },
+      "units": [
+        "mormot.core.fmt"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSynJsonFileSettings.LoadFromFile",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "967e7b17a55b5de890c65c871925dded5fe3271c",
+      "headline": {
+        "en": "Windows TLS selection and Delphi test fixtures are adjusted",
+        "fr": "La sélection TLS Windows et les données de test Delphi sont ajustées",
+        "zh": "调整 Windows TLS 选择与 Delphi 测试数据",
+        "ru": "Скорректированы выбор TLS в Windows и тестовые данные Delphi"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "SChannel receives credentials via the selector’s output parameter; proxy path resolution uses mORMot helpers, and mormot.core.test exposes RawBytes for byte fixtures.",
+        "fr": "SChannel reçoit les certificats via le paramètre de sortie du sélecteur ; le proxy utilise les utilitaires de chemins mORMot et mormot.core.test expose RawBytes pour les jeux d’octets.",
+        "zh": "SChannel 通过选择器的输出参数接收凭据；代理使用 mORMot 路径助手，mormot.core.test 新增 RawBytes 构造字节测试数据。",
+        "ru": "SChannel получает учётные данные через выходной параметр селектора; прокси использует утилиты путей mORMot, а mormot.core.test предоставляет RawBytes для тестовых байтов."
+      },
+      "impact": {
+        "en": "Windows users should compile custom TLS selector code against this revision. Test literals can preserve exact bytes without Delphi UTF-8 conversion.",
+        "fr": "Sous Windows, recompiler les sélecteurs TLS personnalisés avec cette révision. Les données de test peuvent conserver leurs octets sans conversion UTF-8 par Delphi.",
+        "zh": "Windows 用户应针对本版本编译自定义 TLS 选择器。测试数据现在可保留原始字节，避免 Delphi 转换为 UTF-8。",
+        "ru": "В Windows перекомпилируйте собственные TLS-селекторы с этой ревизией. Тестовые данные могут сохранять точные байты без преобразования в UTF-8 со стороны Delphi."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Recompile custom Windows TLS credential selectors against the new callback signature.",
+        "fr": "Recompiler les sélecteurs de certificats TLS Windows personnalisés avec la nouvelle signature.",
+        "zh": "用新的回调签名重新编译 Windows 自定义 TLS 凭据选择器。",
+        "ru": "Пересоберите пользовательские селекторы TLS Windows с новой сигнатурой."
+      },
+      "units": [
+        "mormot.core.test",
+        "mormot.net.proxy",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "RawBytes",
+          "change": "added"
+        },
+        {
+          "symbol": "TOnNetTlsSelectCredential",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "6e0fbffeba8fb8a308b35a1a53340444feb6c170",
+      "headline": {
+        "en": "Native reverse proxies isolate routes and TLS policy by hostname",
+        "fr": "Le proxy inverse natif isole les routes et la politique TLS par hôte",
+        "zh": "原生反向代理按主机名隔离路由和 TLS 策略",
+        "ru": "Встроенный обратный прокси разделяет маршруты и политику TLS по именам хостов"
+      },
+      "category": "feature",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpProxyVirtualHost adds per-host routes and TLS policy. OpenSSL and Windows SChannel select credentials by SNI; the proxy checks HTTP Host on each request.",
+        "fr": "THttpProxyVirtualHost ajoute des routes et une politique TLS par hôte. OpenSSL et SChannel sous Windows choisissent les certificats par SNI ; le proxy contrôle HTTP Host à chaque requête.",
+        "zh": "THttpProxyVirtualHost 新增每主机路由和 TLS 策略。OpenSSL 和 Windows SChannel 按 SNI 选择凭据；代理逐个请求检查 HTTP Host。",
+        "ru": "THttpProxyVirtualHost добавляет маршруты и политику TLS для каждого хоста. OpenSSL и Windows SChannel выбирают учётные данные по SNI; прокси проверяет HTTP Host в каждом запросе."
+      },
+      "impact": {
+        "en": "A single Delphi/FPC proxy listener can serve hosts with distinct certificates and client-certificate policies. A mismatched Host on a virtual-host TLS connection gets HTTP 421 and closes.",
+        "fr": "Un même port proxy Delphi/FPC peut servir des hôtes aux certificats et politiques clientes distincts. Un Host incohérent sur une connexion TLS virtuelle reçoit HTTP 421 et la connexion est fermée.",
+        "zh": "同一 Delphi/FPC 代理端口可服务证书和客户端证书策略不同的主机。虚拟主机 TLS 连接上的 Host 不匹配时返回 HTTP 421 并关闭。",
+        "ru": "Один порт прокси Delphi/FPC обслуживает хосты с разными сертификатами и правилами клиентской аутентификации. При несовпадении Host на TLS-соединении возвращается HTTP 421 и соединение закрывается."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Check SNI aliases, Host routing and per-host client certificate settings before switching production traffic.",
+        "fr": "Vérifier alias SNI, routage Host et certificats clients par hôte avant de basculer le trafic de production.",
+        "zh": "切换生产流量前检查 SNI 别名、Host 路由和各主机的客户端证书设置。",
+        "ru": "Проверьте псевдонимы SNI, маршрутизацию Host и настройки клиентских сертификатов перед переключением трафика."
+      },
+      "units": [
+        "mormot.core.json",
+        "mormot.core.os",
+        "mormot.core.rtti",
+        "mormot.core.text",
+        "mormot.crypt.secure",
+        "mormot.lib.gssapi",
+        "mormot.lib.openssl11",
+        "mormot.lib.sspi",
+        "mormot.net.async",
+        "mormot.net.client",
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "mormot.net.sock",
+        "mormot.ui.pdf"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyVirtualHost",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyServerSettings.Hosts",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyServerSettings.LoadVirtualHosts",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "0e4e6aa48559d8da0fa445c5ea32f6986fe6bc35",
+      "headline": {
+        "en": "JOP documentation explains how to build and run its tests",
+        "fr": "La documentation JOP explique la compilation et les tests",
+        "zh": "JOP 文档补充构建与测试说明",
+        "ru": "Документация JOP объясняет сборку и запуск тестов"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "The JOP README describes the Linux CLI checks and their Python 3.11 requirement; generated validation artifacts are ignored.",
+        "fr": "Le README de JOP décrit les vérifications CLI sous Linux et leur dépendance à Python 3.11 ; les artefacts générés sont ignorés.",
+        "zh": "JOP README 说明 Linux CLI 验证及其 Python 3.11 依赖；生成的验证产物被忽略。",
+        "ru": "README JOP описывает проверки CLI в Linux и требование Python 3.11; сгенерированные артефакты исключены."
+      },
+      "impact": {
+        "en": "There is no change to the framework or the JOP command-line runtime in this commit.",
+        "fr": "Ce commit ne change ni le framework ni le comportement de la CLI JOP.",
+        "zh": "此提交不改变框架或 JOP 命令行的运行行为。",
+        "ru": "Коммит не меняет работу фреймворка или командной строки JOP."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": []
+    },
+    {
+      "sha": "f46a1edc3907888f3f5b459366037430f1b56053",
+      "headline": {
+        "en": "Settings saves no longer overwrite files that failed to load",
+        "fr": "L’enregistrement protège les fichiers de configuration non chargés",
+        "zh": "保存设置时不再覆盖加载失败的文件",
+        "ru": "Сохранение больше не затирает файлы настроек, которые не загрузились"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSynJsonFileSettings blocks SaveIfNeeded after a failed load of an existing nonempty file. JOP accepts a readable zero-byte TOML file as an empty object.",
+        "fr": "TSynJsonFileSettings bloque SaveIfNeeded après l’échec du chargement d’un fichier existant non vide. JOP accepte un TOML lisible de zéro octet comme objet vide.",
+        "zh": "TSynJsonFileSettings 在加载现有非空文件失败后阻止 SaveIfNeeded。JOP 将可读的零字节 TOML 文件视为空对象。",
+        "ru": "TSynJsonFileSettings блокирует SaveIfNeeded после сбоя загрузки существующего непустого файла. JOP принимает читаемый TOML нулевой длины как пустой объект."
+      },
+      "impact": {
+        "en": "Delphi/FPC services retain invalid configuration for repair instead of silently replacing it. The follow-up in this edition restores merging for an absent INI section.",
+        "fr": "Les services Delphi/FPC conservent les configurations invalides pour réparation. Un correctif de cette édition rétablit la fusion lorsqu’une section INI est absente.",
+        "zh": "Delphi/FPC 服务保留错误配置以便修复，不再静默替换。同一版本中的后续修复恢复 INI 缺节时的合并写入。",
+        "ru": "Службы Delphi/FPC сохраняют неверную конфигурацию для исправления, а не заменяют её молча. Последующее исправление в выпуске восстанавливает добавление отсутствующей секции INI."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Test malformed settings with SaveIfNeeded and include the INI follow-up in the revision you test.",
+        "fr": "Tester SaveIfNeeded sur des réglages malformés et inclure le correctif INI dans la révision testée.",
+        "zh": "对格式错误的配置测试 SaveIfNeeded，并在测试版本中纳入后续 INI 修复。",
+        "ru": "Проверьте SaveIfNeeded на неверных настройках и включите в проверяемую ревизию последующее исправление INI."
+      },
+      "units": [
+        "mormot.core.fmt",
+        "mormot.tools.jop"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSynJsonFileSettings.SaveIfNeeded",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "5e438c909698060e63be955233e0a7b52b02a7bf",
+      "headline": {
+        "en": "Header encoding tests cover empty and incomplete arguments",
+        "fr": "Les tests d’en-têtes couvrent les arguments vides ou incomplets",
+        "zh": "标头编码测试覆盖空参数和不完整参数",
+        "ru": "Тесты кодирования заголовков охватывают пустые и неполные аргументы"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "Adds HeadersEncode assertions for empty and incomplete input and cookie formatting. AppendHeaderCRLF gains only a comment.",
+        "fr": "Ajoute des assertions HeadersEncode sur les entrées vides ou incomplètes et le format des cookies. AppendHeaderCRLF ne reçoit qu’un commentaire.",
+        "zh": "为 HeadersEncode 添加空输入、不完整输入和 Cookie 格式的断言。AppendHeaderCRLF 仅新增注释。",
+        "ru": "Добавлены проверки HeadersEncode для пустых и неполных аргументов и формата cookie. В AppendHeaderCRLF изменён только комментарий."
+      },
+      "impact": {
+        "en": "The diff adds test coverage without changing HTTP header behavior for Delphi/FPC callers.",
+        "fr": "Le diff ajoute de la couverture sans modifier le comportement des en-têtes HTTP pour les appelants Delphi/FPC.",
+        "zh": "此差异只增加测试覆盖，不改变 Delphi/FPC 调用方的 HTTP 标头行为。",
+        "ru": "Изменение расширяет покрытие тестами, не меняя обработку HTTP-заголовков в Delphi/FPC."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.http"
+      ]
+    },
+    {
+      "sha": "dfd61e86201c2035739c9a58f62975c3aa531e76",
+      "headline": {
+        "en": "Async rejection uses the request’s custom header buffer",
+        "fr": "Les refus asynchrones réutilisent le tampon d’en-têtes personnalisés",
+        "zh": "异步拒绝响应复用请求的自定义标头缓冲区",
+        "ru": "Асинхронный отказ использует буфер пользовательских заголовков запроса"
+      },
+      "category": "performance",
+      "severity": "low",
+      "what_changed": {
+        "en": "THttpAsyncServerConnection.DoHeaders writes rejection headers through SetOutCustomHeader and reuses fHttp.ResponseHeaders for the 401 drain and rejection.",
+        "fr": "THttpAsyncServerConnection.DoHeaders passe par SetOutCustomHeader et réutilise fHttp.ResponseHeaders pour le drainage des 401 et les refus.",
+        "zh": "THttpAsyncServerConnection.DoHeaders 通过 SetOutCustomHeader 写拒绝标头，并在处理 401 请求体及拒绝响应时复用 fHttp.ResponseHeaders。",
+        "ru": "THttpAsyncServerConnection.DoHeaders записывает заголовки через SetOutCustomHeader и повторно использует fHttp.ResponseHeaders при чтении тела для 401 и отказе."
+      },
+      "impact": {
+        "en": "The change removes a local header string on this Delphi/FPC async path. No throughput gain is established by the diff.",
+        "fr": "Ce chemin asynchrone Delphi/FPC supprime une chaîne locale d’en-têtes. Le diff n’établit aucun gain de débit.",
+        "zh": "此 Delphi/FPC 异步路径移除了局部标头字符串；代码差异不能证明吞吐量提升。",
+        "ru": "Асинхронный путь Delphi/FPC больше не использует локальную строку заголовков. Прирост пропускной способности не подтверждён."
+      },
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "56aeea927eaaf22638792e46eb70091e41c6d71c",
+      "headline": {
+        "en": "Trusted-proxy address parsing avoids per-token strings",
+        "fr": "Le proxy de confiance analyse les adresses sans chaînes temporaires",
+        "zh": "可信代理解析地址时避免为每段创建字符串",
+        "ru": "Разбор адресов доверенного прокси не создаёт строки для каждого элемента"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "IpAddrFromBuffer parses a bounded numeric address directly; mormot.net.proxy scans forwarded-address buffers rather than allocating a string for each token.",
+        "fr": "IpAddrFromBuffer lit une adresse numérique dans un tampon borné ; mormot.net.proxy parcourt les adresses transmises sans allouer une chaîne par élément.",
+        "zh": "IpAddrFromBuffer 直接解析有长度限制的数字地址；mormot.net.proxy 扫描转发地址缓冲区，不再为每个地址分配字符串。",
+        "ru": "IpAddrFromBuffer разбирает числовой адрес в буфере заданной длины; mormot.net.proxy обходит перенаправленные адреса без выделения отдельной строки для каждого."
+      },
+      "impact": {
+        "en": "Delphi/FPC proxies using trusted ingress can avoid temporary allocations during forwarding resolution. The change does not establish a measured throughput gain.",
+        "fr": "Les proxies Delphi/FPC avec une entrée de confiance évitent des allocations temporaires lors de la résolution. Aucun gain de débit mesuré n’est établi.",
+        "zh": "配置可信入口的 Delphi/FPC 代理可在解析转发链时避免临时分配。没有实测吞吐量提升的结论。",
+        "ru": "Прокси Delphi/FPC с доверенным входом избегают временных выделений памяти при разборе цепочки. Измеренный прирост пропускной способности не установлен."
+      },
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.net.proxy",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "IpAddrFromBuffer",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "4289d0e006e6392cbae38083cafaf5ac6611a87e",
+      "headline": {
+        "en": "The async proxy can resolve client IPs through trusted ingress",
+        "fr": "Le proxy asynchrone résout les IP clientes via des relais de confiance",
+        "zh": "异步代理可通过可信入口解析客户端 IP",
+        "ru": "Асинхронный прокси определяет IP клиента через доверенные узлы"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyServerSettings.TrustedProxies compiles IPv4 and IPv6 addresses or CIDRs; the async resolver checks forwarding against the actual TCP peer and walks trusted hops.",
+        "fr": "THttpProxyServerSettings.TrustedProxies compile les adresses ou CIDR IPv4 et IPv6 ; le résolveur part du pair TCP réel et parcourt les relais de confiance.",
+        "zh": "THttpProxyServerSettings.TrustedProxies 编译 IPv4、IPv6 地址或 CIDR；异步解析器从实际 TCP 对端验证转发信息并遍历可信跳点。",
+        "ru": "THttpProxyServerSettings.TrustedProxies компилирует адреса или CIDR IPv4 и IPv6; асинхронный обработчик начинает с реального TCP-узла и проходит доверенные звенья."
+      },
+      "impact": {
+        "en": "Behind a configured ingress, application logging and forwarding can use a resolved client IP. Peer ACLs, TLS identity and Host routing retain their original inputs.",
+        "fr": "Derrière un relais configuré, les journaux et la transmission peuvent utiliser l’IP cliente résolue. Les ACL du pair, l’identité TLS et le routage Host gardent leurs propres données.",
+        "zh": "在配置的可信入口后，应用日志和转发可使用解析后的客户端 IP；对端 ACL、TLS 身份和 Host 路由仍使用原始数据。",
+        "ru": "За настроенным входным прокси журналирование и пересылка могут использовать определённый IP клиента. ACL TCP-узла, TLS-идентичность и маршрутизация Host используют прежние данные."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Configure only your real ingress addresses or CIDRs; verify direct and proxied requests in staging.",
+        "fr": "Ne renseigner que les adresses ou CIDR de vos relais d’entrée ; vérifier les requêtes directes et relayées en préproduction.",
+        "zh": "仅配置实际入口的地址或 CIDR；在预发布环境验证直连和代理请求。",
+        "ru": "Укажите только адреса или CIDR реальных входных прокси; проверьте прямые и проксированные запросы на стенде."
+      },
+      "units": [
+        "mormot.db.nosql.mongodb",
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.server"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServerSettings.TrustedProxies",
+          "change": "added"
+        },
+        {
+          "symbol": "TOnHttpResolveRemoteIP",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "e377e40609e0f9e50f8e395963ba73e247853a04",
+      "headline": {
+        "en": "Socket utilities can match IPv4 and IPv6 CIDR ranges",
+        "fr": "Les utilitaires réseau gèrent les plages CIDR IPv4 et IPv6",
+        "zh": "套接字工具支持匹配 IPv4 和 IPv6 CIDR",
+        "ru": "Сетевые функции сопоставляют диапазоны CIDR IPv4 и IPv6"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "mormot.net.sock adds TIpAddr, TIpSubNet and helpers for parsing numeric addresses and matching networks; TNetAddr gains IPv6 access without copying a function result.",
+        "fr": "mormot.net.sock ajoute TIpAddr, TIpSubNet et des fonctions d’analyse d’adresses numériques et de comparaison de réseaux ; TNetAddr expose IPv6 sans copie de résultat.",
+        "zh": "mormot.net.sock 新增 TIpAddr、TIpSubNet 及数字地址解析和网段匹配助手；TNetAddr 可读取 IPv6 值而不复制函数返回值。",
+        "ru": "mormot.net.sock добавляет TIpAddr, TIpSubNet и функции разбора адресов и проверки сетей; TNetAddr предоставляет IPv6 без копии результата функции."
+      },
+      "impact": {
+        "en": "Delphi/FPC code can match numeric addresses against a shared IPv4/IPv6 representation without requiring DNS resolution.",
+        "fr": "Les applications Delphi/FPC peuvent vérifier des adresses numériques dans une représentation IPv4/IPv6 commune sans résolution DNS.",
+        "zh": "Delphi/FPC 代码可用统一的 IPv4/IPv6 表示匹配数字地址，无须 DNS 解析。",
+        "ru": "Код Delphi/FPC может проверять числовые адреса в общем представлении IPv4/IPv6 без разрешения DNS."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TIpAddr",
+          "change": "added"
+        },
+        {
+          "symbol": "TIpSubNet",
+          "change": "added"
+        },
+        {
+          "symbol": "TNetAddr.IP6",
+          "change": "added"
+        },
+        {
+          "symbol": "IpAddrFromText",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "69a624f0306f81e75d1e0b6ccc8e0931764da2d8",
+      "headline": {
+        "en": "OpenSSL-backed password hashing gains Argon2id",
+        "fr": "Le hachage de mots de passe sous OpenSSL gagne Argon2id",
+        "zh": "OpenSSL 密码哈希新增 Argon2id",
+        "ru": "Хеширование паролей через OpenSSL поддерживает Argon2id"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mcfArgon2id and Argon2idHash extend the modular crypt API. The low-level Argon2id hook is registered when the OpenSSL provider supplies the KDF.",
+        "fr": "mcfArgon2id et Argon2idHash étendent l’API Modular Crypt. Le rappel bas niveau Argon2id est enregistré lorsque le fournisseur OpenSSL fournit la KDF.",
+        "zh": "mcfArgon2id 和 Argon2idHash 扩展 Modular Crypt API。OpenSSL 提供程序提供 KDF 时才会注册底层 Argon2id 回调。",
+        "ru": "mcfArgon2id и Argon2idHash расширяют Modular Crypt. Низкоуровневый Argon2id регистрируется, если провайдер OpenSSL предоставляет KDF."
+      },
+      "impact": {
+        "en": "Delphi/FPC deployments can opt into Argon2id with a compatible OpenSSL 3.2+ provider. The follow-up in this edition adds client challenge limits and guards KDF failures.",
+        "fr": "Les déploiements Delphi/FPC peuvent choisir Argon2id avec un fournisseur OpenSSL 3.2+ compatible. Le correctif de cette édition limite les défis clients et traite les échecs de KDF.",
+        "zh": "Delphi/FPC 部署可在兼容的 OpenSSL 3.2+ 提供程序上选用 Argon2id。本期后续修订限制客户端质询开销，并处理 KDF 失败。",
+        "ru": "Сборки Delphi/FPC могут выбрать Argon2id с совместимым провайдером OpenSSL 3.2+. Последующее изменение ограничивает стоимость клиентских проверок и обрабатывает сбои KDF."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Check the runtime provider on each platform and use the hardened follow-up before enabling remote Argon2id authentication.",
+        "fr": "Vérifier le fournisseur d’exécution sur chaque plateforme et prendre le durcissement avant d’activer l’authentification distante Argon2id.",
+        "zh": "验证各平台运行时提供程序，并在启用远程 Argon2id 认证前纳入后续加固。",
+        "ru": "Проверьте провайдер на каждой платформе и включите последующее усиление перед удалённой аутентификацией Argon2id."
+      },
+      "units": [
+        "mormot.crypt.core",
+        "mormot.crypt.openssl",
+        "mormot.crypt.secure",
+        "mormot.lib.openssl11"
+      ],
+      "api_changes": [
+        {
+          "symbol": "Argon2id",
+          "change": "added"
+        },
+        {
+          "symbol": "TArgon2Raw",
+          "change": "added"
+        },
+        {
+          "symbol": "mcfArgon2id",
+          "change": "added"
+        },
+        {
+          "symbol": "Argon2idHash",
+          "change": "added"
+        },
+        {
+          "symbol": "Argon2idRounds",
+          "change": "added"
+        },
+        {
+          "symbol": "OpenSslArgon2id",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "eddfa6a2a5f52eeab6e13785cbb7700cf442917f",
+      "headline": {
+        "en": "Empty optional HTTP headers no longer hide later pairs",
+        "fr": "Un en-tête HTTP facultatif vide ne masque plus les suivants",
+        "zh": "空的可选 HTTP 标头不再吞掉后续键值对",
+        "ru": "Пустой HTTP-заголовок больше не скрывает последующие пары"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.net.client exposes HeadersEncode in its interface and advances over a whole name/value pair before skipping an empty name or value.",
+        "fr": "mormot.net.client expose HeadersEncode et avance d’une paire complète avant d’ignorer un nom ou une valeur vide.",
+        "zh": "mormot.net.client 在接口中公开 HeadersEncode；跳过空名称或空值时仍前进一整个键值对。",
+        "ru": "mormot.net.client публикует HeadersEncode и сдвигается на целую пару перед пропуском пустого имени или значения."
+      },
+      "impact": {
+        "en": "Delphi/FPC IJsonClient callers that omit an optional header still send the subsequent named headers in the same argument list.",
+        "fr": "Les clients Delphi/FPC IJsonClient qui omettent un en-tête facultatif envoient encore les en-têtes nommés suivants de la même liste.",
+        "zh": "Delphi/FPC 的 IJsonClient 调用方省略可选标头时，同一参数列表中后续命名标头仍会发送。",
+        "ru": "При пропуске необязательного заголовка IJsonClient в Delphi/FPC по-прежнему отправляет следующие именованные заголовки из того же списка."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client"
+      ],
+      "api_changes": [
+        {
+          "symbol": "HeadersEncode",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "28d2bf18e45de9ef1ce9c7c6ca6b674aa1007a57",
+      "headline": {
+        "en": "JOP and settings files can read and write TOML",
+        "fr": "JOP et les fichiers de configuration lisent et écrivent le TOML",
+        "zh": "JOP 与设置文件支持读写 TOML",
+        "ru": "JOP и файлы настроек читают и записывают TOML"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "JOP adds jfToml and jeInvalidToml; TSynJsonFileSettings adds LoadFromTomlText and selects TOML on .toml input or with fsoWriteToml.",
+        "fr": "JOP ajoute jfToml et jeInvalidToml ; TSynJsonFileSettings ajoute LoadFromTomlText et choisit TOML pour une entrée .toml ou avec fsoWriteToml.",
+        "zh": "JOP 新增 jfToml 和 jeInvalidToml；TSynJsonFileSettings 新增 LoadFromTomlText，并在读入 .toml 或启用 fsoWriteToml 时选择 TOML。",
+        "ru": "JOP добавляет jfToml и jeInvalidToml; TSynJsonFileSettings добавляет LoadFromTomlText и выбирает TOML для .toml или при fsoWriteToml."
+      },
+      "impact": {
+        "en": "Delphi/FPC backends can keep settings in TOML and convert them via JOP. Existing JSON, INI or YAML users do not have to change formats.",
+        "fr": "Les backends Delphi/FPC peuvent conserver leurs réglages en TOML et les convertir avec JOP. Les utilisateurs JSON, INI ou YAML n’ont pas à changer de format.",
+        "zh": "Delphi/FPC 后端可以使用 TOML 保存设置并通过 JOP 转换。现有 JSON、INI 或 YAML 用户无需更换格式。",
+        "ru": "Бэкенды Delphi/FPC могут хранить настройки в TOML и преобразовывать их через JOP. Пользователям JSON, INI или YAML менять формат не нужно."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Round-trip a copy of the settings file and include the same-edition load protection fixes.",
+        "fr": "Tester un aller-retour sur une copie de la configuration avec les correctifs de protection de cette édition.",
+        "zh": "使用配置副本测试往返转换，并纳入本期的加载保护修复。",
+        "ru": "Проверьте полный цикл на копии файла настроек вместе с исправлениями защиты загрузки из этого выпуска."
+      },
+      "units": [
+        "mormot.core.fmt",
+        "mormot.tools.jop"
+      ],
+      "api_changes": [
+        {
+          "symbol": "jfToml",
+          "change": "added"
+        },
+        {
+          "symbol": "jeInvalidToml",
+          "change": "added"
+        },
+        {
+          "symbol": "TSynJsonFileSettings.LoadFromTomlText",
+          "change": "added"
+        },
+        {
+          "symbol": "fsoWriteToml",
+          "change": "added"
+        },
+        {
+          "symbol": "TSynJsonFileSettings.LoadFromFile",
+          "change": "behaviour-changed"
+        }
+      ]
+    }
+  ]
+}
