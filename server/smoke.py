@@ -69,6 +69,21 @@ newest = published[0]
 
 disc = modern("server/discover")
 check("server/discover", "result" in disc, disc)
+
+
+def has_logo(info: dict) -> bool:
+    """The site's logo is announced, and every size of it is really served."""
+    icons = info.get("icons") or []
+    for icon in icons:
+        get = urllib.request.Request(icon["src"], headers={"User-Agent": "smoke/1.0"})
+        with urllib.request.urlopen(get, timeout=30) as r:
+            if r.headers.get_content_type() != icon["mimeType"]:
+                return False
+    return bool(icons) and bool(info.get("title"))
+
+
+check("server/discover announces the logo", has_logo(
+    disc["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]), disc)
 tools = modern("tools/list")
 check("tools/list", [t["name"] for t in tools.get("result", {}).get("tools", [])]
       == ["whats_new"], tools)
@@ -124,6 +139,7 @@ status, res = legacy("initialize", {
     "clientInfo": {"name": "smoke", "version": "1"}}, id=0)
 check("2025 initialize", status == 200
       and res["result"]["protocolVersion"] == OLD, (status, res))
+check("2025 initialize announces the logo", has_logo(res["result"]["serverInfo"]), res)
 status, res = legacy("notifications/initialized")
 check("2025 initialized", status == 202, (status, res))
 status, res = legacy("tools/list", id=1)
