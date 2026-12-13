@@ -1,4 +1,4 @@
-/* mORMot2 Daily — theme toggle, table filtering, search and sort.
+/* mORMot2 Daily — theme toggle, copy buttons, table filtering, search and sort.
    No dependencies, no storage beyond the viewer's own theme choice. */
 
 (function () {
@@ -39,6 +39,48 @@
       }
     });
   }
+
+  // ------------------------------------------------------------ copy buttons
+  // Declared in the markup with command/commandfor. The message goes into the
+  // role="status" element after the button: one text for eyes and screen readers.
+  var copyTimer = null;
+  var lastMessage = "";
+
+  function report(button, ok) {
+    var status = button.nextElementSibling;
+    var message = button.getAttribute(ok ? "data-ok" : "data-failed");
+    // VoiceOver skips a message identical to the previous one.
+    if (message === lastMessage) message += "\u00A0";
+    lastMessage = message;
+    window.clearTimeout(copyTimer);
+    document.querySelectorAll(".copy-status").forEach(function (s) { s.textContent = ""; });
+    // Emptied first, filled a moment later, or a repeat would not be announced.
+    copyTimer = window.setTimeout(function () {
+      status.textContent = message;
+      copyTimer = window.setTimeout(function () { status.textContent = ""; }, 2500);
+    }, 50);
+  }
+
+  function copy(button, target) {
+    // No clipboard outside https: the throw lands in the same failure message.
+    new Promise(function (resolve) {
+      resolve(navigator.clipboard.writeText(target.innerText.trim()));
+    }).then(function () { report(button, true); }, function () { report(button, false); });
+  }
+
+  if ("CommandEvent" in window) {
+    // "command" does not bubble, hence the capture phase.
+    document.addEventListener("command", function (event) {
+      if (event.command === "--copy") copy(event.source, event.target);
+    }, true);
+  } else {
+    document.addEventListener("click", function (event) {
+      var source = event.target.closest('button[command="--copy"]');
+      var target = source && document.getElementById(source.getAttribute("commandfor"));
+      if (target) copy(source, target);
+    });
+  }
+  document.querySelectorAll("button.copy").forEach(function (b) { b.hidden = false; });
 
   // ------------------------------------------------------------------ table
   var table = document.getElementById("entries");

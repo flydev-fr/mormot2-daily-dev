@@ -193,6 +193,60 @@ STRINGS["en"] = {
                         "machine-readable).",
     "about_caveat": "Summaries are machine-written and can be wrong; the "
                     "commit links are authoritative.",
+    # connect your agent
+    "nav_agent": "Your agent",
+    "copy": "Copy",
+    "copy_ok": "Copied",
+    "copy_failed": "Copy failed",
+    "agent_title": "Plug in your agent",
+    "agent_intro": "Let your own agent read the editions and bring you the "
+                   "news with your coffee: all of it, or just the units you "
+                   "care about.",
+    "agent_address": "Connector address",
+    "agent_free": "No account, no key, read-only. It is an MCP server: your "
+                  "agent asks it for the changes and writes your briefing "
+                  "itself.",
+    "agent_connect": "Connect",
+    "agent_chatgpt": "In a browser: *Plugins*, the plus button, *Add custom "
+                     "MCP server*. Paste the address, choose no "
+                     "authentication, then *Create as a plugin*. On a work "
+                     "account, an admin may have to allow it first. Details: "
+                     "{doc}.",
+    "agent_claude": "*Customize*, *Connectors*, *+ Add*, *Add custom "
+                    "connector*. Paste the address, then choose *No sign-in*. "
+                    "On a team account, an owner adds it first. Details: "
+                    "{doc}.",
+    "agent_command": "Command",
+    "agent_other": "Other agents",
+    "agent_other_body": "Any agent that accepts a remote MCP server works the "
+                        "same way: paste the address, without authentication.",
+    "agent_ask": "Ask",
+    "agent_ask_body": "Say what you follow and when you want it. The first "
+                      "one needs an agent that can run scheduled tasks.",
+    "agent_prompt1_label": "Morning briefing",
+    "agent_prompt1": "Every morning at 7:30, check mORMot2 Daily for what "
+                     "changed since yesterday in mormot.rest and mormot.net. "
+                     "Give it to me in five lines, most important first, with "
+                     "the links to the commits. If nothing changed, just say "
+                     "so.",
+    "agent_prompt2_label": "Before an upgrade",
+    "agent_prompt2": "My copy of mORMot 2 is three weeks old. With mORMot2 "
+                     "Daily, list what I have to change in my code before I "
+                     "upgrade, then the security fixes I am missing.",
+    "agent_prompt3_label": "Look something up",
+    "agent_prompt3": "With mORMot2 Daily, find every change about SChannel "
+                     "this month and explain what it means for a Windows "
+                     "server.",
+    "agent_tools": "What it can do",
+    "agent_tool_new": "the changes since a date, filtered by unit and by "
+                      "severity.",
+    "agent_tool_search": "look for a word, a type, a method or a commit in "
+                         "all the editions.",
+    "agent_tool_edition": "one whole edition, with its summary and upgrade "
+                          "advice.",
+    "agent_units": "A unit name covers everything below it: mormot.net "
+                   "includes mormot.net.client. The texts are in English and "
+                   "your agent translates them.",
     "notfound_title": "No edition here",
     "notfound_body": "That page does not exist — or the edition was never "
                      "published.",
@@ -316,6 +370,63 @@ STRINGS["fr"] = {
                         "entrées, lisible par une machine).",
     "about_caveat": "Les résumés sont écrits par une machine et peuvent se "
                     "tromper ; les liens vers les commits font foi.",
+    # connect your agent
+    "nav_agent": "Votre agent",
+    "copy": "Copier",
+    "copy_ok": "Copié",
+    "copy_failed": "Échec de la copie",
+    "agent_title": "Branchez votre agent",
+    "agent_intro": "Laissez votre propre agent lire les éditions et vous "
+                   "apporter les nouvelles avec le café : toutes, ou "
+                   "seulement celles des unités qui vous intéressent.",
+    "agent_address": "Adresse du connecteur",
+    "agent_free": "Sans compte, sans clé, en lecture seule. C’est un serveur "
+                  "MCP : votre agent lui demande les changements et rédige "
+                  "lui-même votre résumé.",
+    "agent_connect": "Se connecter",
+    "agent_chatgpt": "Dans un navigateur : *Plugins*, le bouton plus, *Add "
+                     "custom MCP server*. Collez l’adresse, choisissez "
+                     "l’option sans authentification, puis *Create as a "
+                     "plugin*. Sur un compte professionnel, un administrateur "
+                     "doit parfois l’autoriser d’abord. Détails : {doc}.",
+    "agent_claude": "*Customize*, *Connectors*, *+ Add*, *Add custom "
+                    "connector*. Collez l’adresse, puis choisissez *No "
+                    "sign-in*. Sur un compte d’équipe, un propriétaire "
+                    "l’ajoute d’abord. Détails : {doc}.",
+    "agent_command": "Commande",
+    "agent_other": "Autres agents",
+    "agent_other_body": "Tout agent qui accepte un serveur MCP distant se "
+                        "branche de la même façon : collez l’adresse, sans "
+                        "authentification.",
+    "agent_ask": "Demander",
+    "agent_ask_body": "Dites ce que vous suivez et à quel moment vous le "
+                      "voulez. Le premier exemple demande un agent capable de "
+                      "lancer des tâches planifiées.",
+    "agent_prompt1_label": "Résumé du matin",
+    "agent_prompt1": "Chaque matin à 7 h 30, regarde dans mORMot2 Daily ce "
+                     "qui a changé depuis hier dans mormot.rest et "
+                     "mormot.net. Donne-le-moi en cinq lignes, le plus "
+                     "important d’abord, avec les liens vers les commits. Si "
+                     "rien n’a changé, dis-le simplement.",
+    "agent_prompt2_label": "Avant une mise à jour",
+    "agent_prompt2": "Ma copie de mORMot 2 date de trois semaines. Avec "
+                     "mORMot2 Daily, liste ce que je dois changer dans mon "
+                     "code avant de mettre à jour, puis les correctifs de "
+                     "sécurité qui me manquent.",
+    "agent_prompt3_label": "Chercher un sujet",
+    "agent_prompt3": "Avec mORMot2 Daily, trouve tous les changements de ce "
+                     "mois-ci sur SChannel et explique ce qu’ils impliquent "
+                     "pour un serveur Windows.",
+    "agent_tools": "Ce qu’il sait faire",
+    "agent_tool_new": "les changements depuis une date, filtrés par unité et "
+                      "par sévérité.",
+    "agent_tool_search": "chercher un mot, un type, une méthode ou un commit "
+                         "dans toutes les éditions.",
+    "agent_tool_edition": "une édition entière, avec son résumé et ses "
+                          "conseils de mise à jour.",
+    "agent_units": "Un nom d’unité couvre tout ce qu’il contient : mormot.net "
+                   "inclut mormot.net.client. Les textes sont en anglais et "
+                   "votre agent les traduit.",
     "notfound_title": "Aucune édition ici",
     "notfound_body": "Cette page n’existe pas — ou l’édition n’a jamais été "
                      "publiée.",
@@ -424,6 +535,47 @@ STRINGS["zh"] = {
     "about_feeds": "订阅",
     "about_feeds_body": "{feed}（RSS）· {data}（全部期次与条目，机器可读）。",
     "about_caveat": "摘要由机器撰写，可能有误；以提交链接为准。",
+    # connect your agent
+    "nav_agent": "接入智能体",
+    "copy": "复制",
+    "copy_ok": "已复制",
+    "copy_failed": "复制失败",
+    "agent_title": "接入你的智能体",
+    "agent_intro": "让你自己的智能体阅读每期内容，伴着早晨的咖啡为你送上新闻：可以是全部"
+                   "，也可以只看你关心的单元。",
+    "agent_address": "连接器地址",
+    "agent_free": "无需账号，无需密钥，只读。这是一个 MCP 服务器：你的智能体向它查"
+                  "询变更，并自行撰写简报。",
+    "agent_connect": "连接",
+    "agent_chatgpt": "在浏览器中：*Plugins*，点击加号按钮，*Add custom"
+                     " MCP server*。粘贴地址，选择无需身份验证，然后点击 *C"
+                     "reate as a plugin*。工作账号可能需要管理员先行允许"
+                     "。详情：{doc}。",
+    "agent_claude": "*Customize*，*Connectors*，*+ Add*，*"
+                    "Add custom connector*。粘贴地址，然后选择 *N"
+                    "o sign-in*。团队账号需由所有者先行添加。详情：{doc}。",
+    "agent_command": "命令",
+    "agent_other": "其他智能体",
+    "agent_other_body": "任何支持远程 MCP 服务器的智能体都以同样方式接入：粘贴地址，无需"
+                        "身份验证。",
+    "agent_ask": "提问",
+    "agent_ask_body": "说明你关注什么、希望何时收到。第一个示例需要智能体支持定时任务。",
+    "agent_prompt1_label": "晨间简报",
+    "agent_prompt1": "每天早上 7:30，查看 mORMot2 Daily 中 mormo"
+                     "t.rest 和 mormot.net 自昨天以来的变更。用五行告诉"
+                     "我，最重要的放在前面，并附上提交链接。如果没有变更，直接说明即可。",
+    "agent_prompt2_label": "升级之前",
+    "agent_prompt2": "我的 mORMot 2 是三周前的版本。请用 mORMot2 Dai"
+                     "ly 列出升级前我必须在代码中修改的内容，然后列出我缺少的安全修复。",
+    "agent_prompt3_label": "查找主题",
+    "agent_prompt3": "请用 mORMot2 Daily 找出本月所有关于 SChannel"
+                     " 的变更，并说明它们对 Windows 服务器意味着什么。",
+    "agent_tools": "它能做什么",
+    "agent_tool_new": "自某日期以来的变更，可按单元和严重程度筛选。",
+    "agent_tool_search": "在所有期次中查找词语、类型、方法或提交。",
+    "agent_tool_edition": "完整的一期，包括摘要和升级建议。",
+    "agent_units": "单元名称涵盖其下所有内容：mormot.net 包含 mormot."
+                   "net.client。文本为英文，由你的智能体翻译。",
     "notfound_title": "此处没有期次",
     "notfound_body": "该页面不存在——或该期从未发布。",
     "notfound_page": "未找到",
@@ -546,6 +698,63 @@ STRINGS["ru"] = {
                         "машиночитаемом виде).",
     "about_caveat": "Сводки написаны машиной и могут ошибаться; источник "
                     "истины — ссылки на коммиты.",
+    # connect your agent
+    "nav_agent": "Ваш агент",
+    "copy": "Копировать",
+    "copy_ok": "Скопировано",
+    "copy_failed": "Не удалось скопировать",
+    "agent_title": "Подключите своего агента",
+    "agent_intro": "Пусть ваш собственный агент читает выпуски и приносит "
+                   "новости к утреннему кофе: все или только по интересующим "
+                   "вас модулям.",
+    "agent_address": "Адрес коннектора",
+    "agent_free": "Без учётной записи, без ключа, только чтение. Это "
+                  "MCP-сервер: ваш агент запрашивает у него изменения и сам "
+                  "пишет сводку.",
+    "agent_connect": "Подключение",
+    "agent_chatgpt": "В браузере: *Plugins*, кнопка «плюс», *Add custom MCP "
+                     "server*. Вставьте адрес, выберите вариант без "
+                     "аутентификации, затем *Create as a plugin*. В рабочей "
+                     "учётной записи это может сначала разрешить "
+                     "администратор. Подробнее: {doc}.",
+    "agent_claude": "*Customize*, *Connectors*, *+ Add*, *Add custom "
+                    "connector*. Вставьте адрес, затем выберите *No sign-in*. "
+                    "В командной учётной записи коннектор сначала добавляет "
+                    "владелец. Подробнее: {doc}.",
+    "agent_command": "Команда",
+    "agent_other": "Другие агенты",
+    "agent_other_body": "Любой агент, который принимает удалённый MCP-сервер, "
+                        "подключается так же: вставьте адрес, без "
+                        "аутентификации.",
+    "agent_ask": "Что спросить",
+    "agent_ask_body": "Скажите, за чем вы следите и когда хотите получать "
+                      "новости. Для первого примера нужен агент, умеющий "
+                      "запускать задачи по расписанию.",
+    "agent_prompt1_label": "Утренняя сводка",
+    "agent_prompt1": "Каждое утро в 7:30 смотри в mORMot2 Daily, что "
+                     "изменилось со вчерашнего дня в mormot.rest и "
+                     "mormot.net. Расскажи об этом в пяти строках, самое "
+                     "важное — в начале, со ссылками на коммиты. Если ничего "
+                     "не изменилось, просто так и скажи.",
+    "agent_prompt2_label": "Перед обновлением",
+    "agent_prompt2": "Моей копии mORMot 2 три недели. С помощью mORMot2 Daily "
+                     "перечисли, что мне нужно изменить в своём коде перед "
+                     "обновлением, а затем исправления безопасности, которых "
+                     "у меня нет.",
+    "agent_prompt3_label": "Найти тему",
+    "agent_prompt3": "С помощью mORMot2 Daily найди все изменения этого "
+                     "месяца, связанные с SChannel, и объясни, что они значат "
+                     "для сервера на Windows.",
+    "agent_tools": "Что он умеет",
+    "agent_tool_new": "изменения с указанной даты, с фильтром по модулю и "
+                      "уровню.",
+    "agent_tool_search": "поиск слова, типа, метода или коммита по всем "
+                         "выпускам.",
+    "agent_tool_edition": "выпуск целиком, с кратким изложением и "
+                          "рекомендациями по обновлению.",
+    "agent_units": "Имя модуля охватывает всё, что ниже: mormot.net включает "
+                   "mormot.net.client. Тексты на английском, их переводит ваш "
+                   "агент.",
     "notfound_title": "Здесь нет выпуска",
     "notfound_body": "Такой страницы не существует — или выпуск никогда не "
                      "публиковался.",

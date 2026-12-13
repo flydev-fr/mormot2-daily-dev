@@ -24,6 +24,7 @@ under the hood, tests, housekeeping) with *what changed*, *impact*, an action an
 public API moves. Entries carry `interpretation` when a claim is the reviewer's
 reading and `auto-classified` when they never got a review pass. Plus unit index,
 archive, activity chart, filter and search, RSS and JSON feeds, light and dark themes.
+Readers can also plug in their own agent: see [`server/`](server/README.md).
 
 Type is two self-hosted faces, no external request:
 [Lekton](https://fonts.google.com/specimen/Lekton) (ISIA Urbino, OFL) for
