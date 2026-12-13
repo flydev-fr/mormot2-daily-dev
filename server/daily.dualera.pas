@@ -6,15 +6,16 @@ unit daily.dualera;
   The Streamable HTTP listener of the MCP server, dual era: the mormot2-ai
   TMcpStreamableHttpTransport (revision 2026-07-28, stateless,
   per-request _meta, no "initialize") UNCHANGED for a modern request, plus a compatibility path on the same endpoint for the clients of
-  the 2025 revisions - ChatGPT and the official TypeScript SDK 1.x client:
+  the 2025 revisions - Codex and the official TypeScript SDK 1.x client:
   "initialize" -> "notifications/initialized" -> requests carrying the
   MCP-Protocol-Version header and no _meta.
 
   Routing of a POST on the endpoint:
   - MCP-Protocol-Version: 2026-07-28 -> the modern transport, exactly as
     before (its own Origin check, bearer check BEFORE parsing, SSE stream,
-    subscriptions/listen...). Only a successful tools/list is answered here,
-    to add the tool annotations (see OnToolsList) - any other outcome, and
+    subscriptions/listen...). Only a successful tools/list or
+    server/discover is answered here, to add the tool annotations and the
+    server description (see OnToolsList, ServerInfo) - any other outcome, and
     every other method, goes to the modern handler untouched;
   - any other value, or none: the Origin and the bearer are checked BEFORE
     anything is parsed, exactly like the modern path (401 + WWW-Authenticate
@@ -118,6 +119,7 @@ type
     fAllowAnonymousDiscovery: boolean;
     fInstructions: RawUtf8;
     fOnToolsList: TOnMcpToolsList;
+    fServerInfo: variant;
     fLog: TSynLogClass;
     /// the loopback call naming the HTTP server, then our routes
     procedure Attach;
@@ -133,7 +135,7 @@ type
     function OnOtherVerb(Ctxt: THttpServerRequestAbstract): cardinal;
     function OnNotServed(Ctxt: THttpServerRequestAbstract): cardinal;
     // -- the two eras --
-    function ServeModernToolsList(Ctxt: THttpServerRequest;
+    function ServeModernDiscovery(Ctxt: THttpServerRequest;
       out aStatus: cardinal): boolean;
     function ServeLegacy(Ctxt: THttpServerRequest;
       const aVersion: RawUtf8): cardinal;
@@ -147,6 +149,8 @@ type
       const aId: variant; aCode: integer; const aMessage: RawUtf8): cardinal;
     function CompleteInitialize(const aResponse: RawUtf8): RawUtf8;
     function CompleteToolsList(const aResponse: RawUtf8): RawUtf8;
+    function CompleteDiscover(const aResponse: RawUtf8): RawUtf8;
+    procedure CompleteServerInfo(aInfo: PDocVariantData);
   public
     /// initialize with the MCP server
     constructor Create(aServer: TMcpServer); override;
@@ -163,6 +167,10 @@ type
     /// the "instructions" of the initialize result ('' = none)
     property Instructions: RawUtf8
       read fInstructions write fInstructions;
+    /// what to add to serverInfo, both eras: title, websiteUrl, icons...
+    // - the core only knows a name and a version
+    property ServerInfo: variant
+      read fServerInfo write fServerInfo;
     /// called on the tools of every successful tools/list, both eras
     property OnToolsList: TOnMcpToolsList
       read fOnToolsList write fOnToolsList;
@@ -413,17 +421,20 @@ function TMcpDualEraHttpTransport.OnPost(
   Ctxt: THttpServerRequestAbstract): cardinal;
 var
   req: THttpServerRequest;
-  version: RawUtf8;
+  version, method: RawUtf8;
 begin
   req := Ctxt as THttpServerRequest;
   version := TrimU(McpHeaderValue(req.InHeaders, 'MCP-PROTOCOL-VERSION'));
   if version = MCP_PROTOCOL_VERSION then
   begin
     // the modern revision: the transport of mormot2-ai, untouched - only a
-    // successful tools/list is completed here (its annotations)
-    if Assigned(fOnToolsList) and
-       (McpHeaderValue(req.InHeaders, 'MCP-METHOD') = 'tools/list') and
-       ServeModernToolsList(req, result) then
+    // successful discovery is completed here (tool annotations, serverInfo)
+    method := McpHeaderValue(req.InHeaders, 'MCP-METHOD');
+    if ((Assigned(fOnToolsList) and
+         (method = 'tools/list')) or
+        (_Safe(fServerInfo)^.IsObject and
+         (method = 'server/discover'))) and
+       ServeModernDiscovery(req, result) then
       exit;
     result := fModern[urmPost](Ctxt);
   end
@@ -485,7 +496,7 @@ function TMcpDualEraHttpTransport.CompleteInitialize(
   const aResponse: RawUtf8): RawUtf8;
 var
   doc: TDocVariantData;
-  res, caps: PDocVariantData;
+  res, caps, info: PDocVariantData;
 begin
   result := aResponse;
   if not doc.InitJson(aResponse, JSON_FAST_FLOAT) or
@@ -495,8 +506,36 @@ begin
   if res^.GetAsDocVariant('capabilities', caps) and
      (caps^.GetValueIndex('tools') < 0) then
     caps^.AddValue('tools', _ObjFast([]));
+  if res^.GetAsDocVariant('serverInfo', info) then
+    CompleteServerInfo(info);
   if fInstructions <> '' then
     res^.AddOrUpdateValue('instructions', RawUtf8ToVariant(fInstructions));
+  result := doc.ToJson;
+end;
+
+procedure TMcpDualEraHttpTransport.CompleteServerInfo(aInfo: PDocVariantData);
+var
+  extra: PDocVariantData;
+  i: PtrInt;
+begin
+  extra := _Safe(fServerInfo);
+  for i := 0 to extra^.Count - 1 do
+    aInfo^.AddOrUpdateValue(extra^.Names[i], extra^.Values[i]);
+end;
+
+function TMcpDualEraHttpTransport.CompleteDiscover(
+  const aResponse: RawUtf8): RawUtf8;
+var
+  doc: TDocVariantData;
+  res, meta, info: PDocVariantData;
+begin
+  result := aResponse;
+  if not doc.InitJson(aResponse, JSON_FAST_FLOAT) or
+     not doc.GetAsDocVariant('result', res) or
+     not res^.GetAsDocVariant('_meta', meta) or
+     not meta^.GetAsDocVariant(MCP_META_SERVER_INFO, info) then
+    exit;
+  CompleteServerInfo(info);
   result := doc.ToJson;
 end;
 
@@ -516,7 +555,7 @@ begin
   result := doc.ToJson;
 end;
 
-function TMcpDualEraHttpTransport.ServeModernToolsList(
+function TMcpDualEraHttpTransport.ServeModernDiscovery(
   Ctxt: THttpServerRequest; out aStatus: cardinal): boolean;
 var
   auth: TMcpAuthContext;
@@ -541,7 +580,8 @@ begin
   idx := doc.GetValueIndex('id');
   if (idx < 0) or
      not McpIsValidRequestId(doc.Values[idx]) or
-     (doc.U['method'] <> 'tools/list') or
+     ((doc.U['method'] <> 'tools/list') and
+      (doc.U['method'] <> 'server/discover')) or
      not McpValidateRequestHeaders(Ctxt.InHeaders, body, fServer, error) or
      not fServer.PreflightRequest(body, error, status) then
     exit;
@@ -552,7 +592,11 @@ begin
   // the answer of the modern transport, as one buffered SSE event
   Ctxt.SetOutCustomHeader(['Cache-Control: no-cache']);
   Ctxt.OutContentType := 'text/event-stream';
-  Ctxt.OutContent := SseMessage(CompleteToolsList(response));
+  if doc.U['method'] = 'tools/list' then
+    response := CompleteToolsList(response)
+  else
+    response := CompleteDiscover(response);
+  Ctxt.OutContent := SseMessage(response);
   aStatus := HTTP_SUCCESS;
   result := true;
 end;

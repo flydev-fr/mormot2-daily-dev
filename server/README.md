@@ -25,11 +25,12 @@ returned; `omitted` counts the rest. Texts are in English, like `data.json`.
 ## Protocol versions
 
 mormot2-ai speaks MCP `2026-07-28` only. `daily.dualera.pas` adds
-the 2025 handshake on the same endpoint. Seen on 2026-12-12:
+the 2025 handshake on the same endpoint. Seen on 2026-12-12 and 13:
 
 | Client | Opens with |
 |---|---|
 | Claude Code 2.1.346 | `server/discover`, `2026-07-28` |
+| ChatGPT (`openai-mcp/1.0.0`) | `server/discover`, `2026-07-28` |
 | Codex 0.160.0 | `initialize`, `2025-06-18` |
 
 Start the server with `--trace` to see what another client sends.

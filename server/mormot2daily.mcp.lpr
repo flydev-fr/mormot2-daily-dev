@@ -99,6 +99,14 @@ constructor TDailyTransport.Create(aServer: TMcpServer);
 begin
   inherited Create(aServer);
   OnToolsList := Annotate;
+  // clients should only trust icons of the server's own host: the site's logo is
+  ServerInfo := _JsonFast(FormatUtf8('{"title":"mORMot2 Daily",' +
+    '"description":"What changed in the mORMot2 framework, reviewed daily",' +
+    '"websiteUrl":"%/","icons":[' +
+    '{"src":"%/assets/android-chrome-192x192.png","mimeType":"image/png",' +
+    '"sizes":["192x192"]},' +
+    '{"src":"%/assets/android-chrome-512x512.png","mimeType":"image/png",' +
+    '"sizes":["512x512"]}]}', [SITE, SITE, SITE]));
 end;
 
 procedure TDailyTransport.Start;
