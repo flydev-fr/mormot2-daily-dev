@@ -71,6 +71,10 @@ BASE_URL = ""
 # entry in LANGS, so every function below can read it without being threaded.
 LANG = "en"
 
+# The MCP server of server/. Not derived from --base-url: a preview build or a
+# fork must still hand out the address that really answers.
+MCP_URL = "https://mormot2daily.fsb.dev/mcp"
+
 NEWLINE = chr(10)
 
 # Placeholder swapped for the live-updating <span> after the sentence around it
@@ -621,6 +625,7 @@ def layout(title: str, body: str, *, description: str, base: str = "",
       {nav('index.html', esc(_('nav_today')), 'today')}
       {nav('archive.html', esc(_('nav_archive')), 'archive')}
       {nav('units.html', esc(_('nav_units')), 'units')}
+      {nav('agent.html', esc(_('nav_agent')), 'agent')}
       {nav('about.html', esc(_('nav_about')), 'about')}
       <a href="https://github.com/{UPSTREAM}" rel="noopener">{esc(_('nav_upstream'))}</a>
       {switcher}
@@ -1046,6 +1051,87 @@ def page_about() -> str:
                   page_path="about.html")
 
 
+def rich(key: str, **links) -> str:
+    """An interface string where *this* is the exact label of a button.
+
+    Those labels belong to another product and are quoted in English on every
+    page, so they carry lang="en".
+    """
+    text = re.sub(r"\*(.+?)\*", r'<strong lang="en">\1</strong>', esc(_(key)))
+    for name, (href, label) in links.items():
+        text = text.replace("{" + name + "}",
+                            f'<a href="{href}" rel="noopener">{esc(label)}</a>')
+    return text
+
+
+def snippet(ident: str, label: str, text: str, *, lang: str = "") -> str:
+    """Text to take away, with a copy button.
+
+    The button ships hidden and app.js reveals it: without scripting it could
+    not do anything. The status after it is both the visible confirmation and
+    the live region, so it stays outside the button and starts empty.
+    """
+    attr = f' lang="{lang}"' if lang else ""
+    return f"""<div class="snippet">
+  <div class="snippet-bar"><span class="snippet-label">{esc(label)}</span>
+    <button type="button" class="copy" command="--copy" commandfor="{ident}" hidden
+      data-ok="{esc(_('copy_ok'))}" data-failed="{esc(_('copy_failed'))}">{esc(_('copy'))}<span
+      class="sr"> — {esc(label)}</span></button>
+    <span class="copy-status" role="status"></span></div>
+  <pre><code id="{ident}"{attr}>{esc(text)}</code></pre>
+</div>"""
+
+
+def page_agent() -> str:
+    """How to plug one's own agent into the editions (see server/)."""
+    chatgpt = ("https://help.openai.com/en/articles/"
+               "12584461-developer-mode-and-mcp-connectors", "OpenAI")
+    claude = ("https://support.claude.com/en/articles/"
+              "11175166-get-started-with-custom-connectors-using-remote-mcp",
+              "Anthropic")
+    prompts = "".join(
+        snippet(f"prompt-{n}", _(f"agent_prompt{n}_label"), _(f"agent_prompt{n}"))
+        for n in (1, 2, 3))
+    body = f"""
+<section class="page-head"><h1>{esc(_('agent_title'))}</h1>
+  <p>{esc(_('agent_intro'))}</p></section>
+<section class="prose">
+  {snippet("mcp-url", _('agent_address'), MCP_URL, lang="en")}
+  <p>{esc(_('agent_free'))}</p>
+
+  <h2>{esc(_('agent_connect'))}</h2>
+  <h3>ChatGPT</h3>
+  <p>{rich('agent_chatgpt', doc=chatgpt)}</p>
+  <h3>Claude</h3>
+  <p>{rich('agent_claude', doc=claude)}</p>
+  <h3>Claude Code</h3>
+  {snippet("cmd-claude", _('agent_command'),
+           f"claude mcp add --transport http mormot2daily {MCP_URL}", lang="en")}
+  <h3>Codex</h3>
+  {snippet("cmd-codex", _('agent_command'),
+           f"codex mcp add mormot2daily --url {MCP_URL}", lang="en")}
+  <h3>{esc(_('agent_other'))}</h3>
+  <p>{esc(_('agent_other_body'))}</p>
+
+  <h2>{esc(_('agent_ask'))}</h2>
+  <p>{esc(_('agent_ask_body'))}</p>
+  {prompts}
+
+  <h2>{esc(_('agent_tools'))}</h2>
+  <ul>
+    <li><code lang="en">whats_new</code> — {esc(_('agent_tool_new'))}</li>
+    <li><code lang="en">search_changes</code> — {esc(_('agent_tool_search'))}</li>
+    <li><code lang="en">get_edition</code> — {esc(_('agent_tool_edition'))}</li>
+  </ul>
+  <p>{esc(_('agent_units'))}</p>
+
+  <p>{esc(_('about_caveat'))}</p>
+</section>"""
+    return layout(f"{SITE_TITLE} — {_('agent_title')}", body,
+                  description=_('agent_intro'), nav_active="agent",
+                  page_path="agent.html")
+
+
 def page_404() -> str:
     """GitHub Pages serves this for any unknown path.
 
@@ -1105,12 +1191,15 @@ def build_data(editions: list[Edition]) -> str:
             "intro": e.intro,
             "tldr": e.tldr,
             "risk_level": e.risk,
+            "upgrade_advice": e.upgrade_advice,
             "reviewed": e.reviewed,
             "version": e.version,
             "totals": e.totals,
             "entries": [{
                 "sha": x.sha, "headline": x.headline, "category": x.category,
-                "severity": x.severity, "action": x.action, "units": x.units,
+                "severity": x.severity, "action": x.action,
+                "action_detail": x.action_detail, "units": x.units,
+                "api_changes": x.api_changes,
                 "impact": x.impact, "what_changed": x.what_changed,
                 "confidence": x.confidence, "reviewed": x.reviewed, "url": x.url,
             } for x in e.entries],
@@ -1141,6 +1230,7 @@ def build_language(editions: list[Edition], out: pathlib.Path,
     (out / "index.html").write_text(page_index(editions), encoding="utf-8")
     (out / "archive.html").write_text(page_archive(editions), encoding="utf-8")
     (out / "units.html").write_text(page_units(editions), encoding="utf-8")
+    (out / "agent.html").write_text(page_agent(), encoding="utf-8")
     (out / "about.html").write_text(page_about(), encoding="utf-8")
     (out / "404.html").write_text(page_404(), encoding="utf-8")
     (out / "feed.xml").write_text(build_feed(editions, base_url), encoding="utf-8")

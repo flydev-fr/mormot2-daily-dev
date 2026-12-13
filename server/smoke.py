@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test of a running MCP server: python server/smoke.py [base_url]
+"""Smoke test of a running MCP server: python server/smoke.py [base_url] [data.json url]
 
 Compares the answers with the published data.json, so it needs the network.
 """
@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8090"
-SITE = "https://mormot2daily.fsb.dev/data.json"
+SITE = sys.argv[2] if len(sys.argv) > 2 else "https://mormot2daily.fsb.dev/data.json"
 MODERN = "2026-07-28"
 failures = 0
 
@@ -53,8 +53,8 @@ def modern(method: str, params: dict | None = None) -> dict:
         return {"http": status, "raw": text}
 
 
-def whats_new(**args: str) -> tuple[dict, dict]:
-    res = modern("tools/call", {"name": "whats_new", "arguments": args})
+def call(tool: str, **args: str) -> tuple[dict, dict]:
+    res = modern("tools/call", {"name": tool, "arguments": args})
     result = res.get("result") or {}
     text = (result.get("content") or [{}])[0].get("text", "")
     try:
@@ -85,10 +85,10 @@ def has_logo(info: dict) -> bool:
 check("server/discover announces the logo", has_logo(
     disc["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]), disc)
 tools = modern("tools/list")
-check("tools/list", [t["name"] for t in tools.get("result", {}).get("tools", [])]
-      == ["whats_new"], tools)
+check("tools/list", {t["name"] for t in tools.get("result", {}).get("tools", [])}
+      == {"whats_new", "search_changes", "get_edition"}, tools)
 
-out, res = whats_new()
+out, res = call("whats_new")
 check("no argument: newest edition", [e["date"] for e in out.get("editions", [])]
       == [newest["date"]], res)
 check("no argument: every change counted",
@@ -105,19 +105,64 @@ def under(unit: str, prefix: str) -> bool:
 want = [x for e in span for x in e["entries"]
         if any(under(u, "mormot.net") for u in x["units"])
         and x["severity"] in ("high", "critical")]
-out, res = whats_new(since=since, units="mormot.net.*", min_severity="high")
+out, res = call("whats_new", since=since, units="mormot.net.*", min_severity="high")
 got = [x for e in out.get("editions", []) for x in e["entries"]]
 check("filters match data.json", out.get("matched") == len(want)
       and len(got) == min(len(want), 40), (out.get("matched"), len(want), res))
 
-out, res = whats_new(since="2000-01-01")
+out, res = call("whats_new", since="2000-01-01")
 total = sum(len(e["entries"]) for e in published)
 check("cap is reported", out.get("matched") == total
       and out.get("omitted") == total - 40, (out.get("matched"), out.get("omitted")))
 
 for bad in ({"since": "yesterday"}, {"min_severity": "huge"}):
-    out, res = whats_new(**bad)
+    out, res = call("whats_new", **bad)
     check(f"rejects {bad}", (res.get("result") or {}).get("isError") is True, res)
+
+
+
+def found(out: dict) -> list[str]:
+    return [x["url"] for e in out.get("editions", []) for x in e["entries"]]
+
+
+def texts(x: dict) -> str:
+    return "\n".join([x["headline"], x["what_changed"], x["impact"],
+                      x.get("action_detail", ""), json.dumps(x["units"]),
+                      *(a["symbol"] + " " + a["note"]
+                        for a in x.get("api_changes", []))]).lower()
+
+
+month = newest["date"][:8] + "01"
+want = [x for e in published for x in e["entries"] if "schannel" in texts(x)]
+out, res = call("search_changes", query="SChannel")
+check("search: one word, whole history", bool(want) and out.get("matched") == len(want)
+      and len(found(out)) == min(len(want), 40), (out.get("matched"), len(want), res))
+want = [x for e in published if month <= e["date"] < newest["date"]
+        for x in e["entries"] if "schannel" in texts(x) and "tls" in texts(x)]
+out, res = call("search_changes", query="tls  SCHANNEL", since=month,
+                until=published[1]["date"])
+check("search: all the words, between two dates",
+      out.get("matched") == len(want), (out.get("matched"), len(want), res))
+one = published[-1]["entries"][0]
+out, res = call("search_changes", query=one["sha"][:8])
+check("search: a commit", one["url"] in found(out), res)
+out, res = call("search_changes", query="nosuchwordanywhere")
+check("search: nothing found", out.get("matched") == 0
+      and out.get("editions") == [], res)
+
+old = next(e for e in published[1:] if len(e["entries"]) > 40)
+for args, want in (({}, newest), ({"date": old["date"]}, old)):
+    out, res = call("get_edition", **args)
+    check(f"get_edition {args}", out.get("tldr") == want["tldr"]
+          and out.get("intro") == want["intro"]
+          and out.get("upgrade_advice") == want.get("upgrade_advice", "")
+          and out.get("matched") == len(want["entries"])
+          and len(out.get("entries", [])) == min(len(want["entries"]), 40), res)
+
+for tool, bad in (("search_changes", {"query": " "}), ("get_edition", {"date": "1999-01-01"}),
+                  ("search_changes", {"query": "tls", "until": "today"})):
+    out, res = call(tool, **bad)
+    check(f"{tool} rejects {bad}", (res.get("result") or {}).get("isError") is True, res)
 
 check("tools are announced read-only", all(
     t.get("annotations", {}).get("readOnlyHint") is True

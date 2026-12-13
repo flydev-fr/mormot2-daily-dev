@@ -16,11 +16,20 @@ example:
 > Every morning at 7:30, call `whats_new` for `mormot.rest` and `mormot.net`, and give
 > me what changed since yesterday in five lines.
 
-## Tool
+People find the address, the steps for each client and prompts to copy on
+[the site](https://mormot2daily.fsb.dev/agent.html) (`page_agent` in
+`scripts/build_site.py`). Keep that page in step with the tools below.
 
-`whats_new(since?, units?, min_severity?)`: the reviewed changes since a date, filtered
-by unit prefix and severity, most severe first within an edition. At most 40 are
-returned; `omitted` counts the rest. Texts are in English, like `data.json`.
+## Tools
+
+| Tool | Answers with |
+|---|---|
+| `whats_new(since?, units?, min_severity?)` | the changes since a date, the latest edition by default |
+| `search_changes(query, since?, until?, units?, min_severity?)` | the changes holding every word of `query`: texts, units, public API names, or a commit id |
+| `get_edition(date?)` | one edition: introduction, summary, upgrade advice and changes |
+
+Units match by prefix. At most 40 changes are returned, most severe first within an
+edition; `omitted` counts the rest. Texts are in English, like `data.json`.
 
 ## Protocol versions
 
@@ -31,6 +40,7 @@ the 2025 handshake on the same endpoint. Seen on 2026-12-12 and 13:
 |---|---|
 | Claude Code 2.1.346 | `server/discover`, `2026-07-28` |
 | ChatGPT (`openai-mcp/1.0.0`) | `server/discover`, `2026-07-28` |
+| Claude, as a connector (`Claude-User`) | `initialize`, `2025-11-25`, then `server/discover`, `2026-07-28` |
 | Codex 0.160.0 | `initialize`, `2025-06-18` |
 
 Start the server with `--trace` to see what another client sends.
@@ -42,6 +52,9 @@ MORMOT2=/path/to/mORMot2 MORMOT2_AI=/path/to/mormot2-ai server/build.sh
 server/bin/mormot2daily.mcp 8090      # loopback only
 python server/smoke.py                # against http://127.0.0.1:8090
 ```
+
+To try it on a local build of the site, serve that build and set `DAILY_SITE` to its
+address, then give `smoke.py` the address of its `data.json` as a second argument.
 
 It needs FPC 3.2.2 or newer, the [mORMot2 static files](https://github.com/synopse/mORMot2/tree/master/static)
 matching the sources, and a mormot2-ai that has `mormot.ai.mcp.legacy`. On Linux it
