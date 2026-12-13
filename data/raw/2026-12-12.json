@@ -1,0 +1,1043 @@
+{
+  "schema": "mormot2-monitor/raw@1",
+  "analysis_schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-12",
+  "repo": "synopse/mORMot2",
+  "generated_at": "2026-12-13T03:40:29Z",
+  "range": {
+    "since": "2026-12-11T23:00:00Z",
+    "until": "2026-12-12T23:00:00Z",
+    "base_sha": "6db38bf9036c960ea2eb63a8e7c956e881d1a207",
+    "head_sha": "bc5906738bc3d13a6f5948450a80c13e787f98b3"
+  },
+  "version": {
+    "after": "2.4.18702",
+    "before": "2.4.18688"
+  },
+  "totals": {
+    "commits": 13,
+    "additions": 3154,
+    "deletions": 723
+  },
+  "commits": [
+    {
+      "sha": "bc5906738bc3d13a6f5948450a80c13e787f98b3",
+      "short_sha": "bc590673",
+      "subject": "core: hex chunk parsing refactoring",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T20:15:36Z",
+      "url": "https://github.com/synopse/mORMot2/commit/bc5906738bc3d13a6f5948450a80c13e787f98b3",
+      "parents": [
+        "eb2909fa501bcf4323e7feb7b90405a4f12b4423"
+      ],
+      "stats": {
+        "additions": 27,
+        "deletions": 38,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.base.pas",
+          "status": "modified",
+          "additions": 12,
+          "deletions": 1,
+          "patch": "@@ -1238,7 +1238,8 @@ function FindPropName(Values: PRawUtf8Array; const Value: RawUtf8;\n function FindPropName(const Names: array of RawUtf8; const Name: RawUtf8): integer; overload;\r\n \r\n /// parse a '0x#####' buffer context into a 32-bit binary\r\n-// - jump trailing '0x', then ends at first non hexadecimal character\r\n+// - skip to 'x' unless no0x is set, then stop at the first non-hex digit\r\n+// - returns High(cardinal) if the hexadecimal value overflows 32 bits\r\n // - internal function to avoid linking mormot.core.buffers.pas for a few bytes\r\n function ParseHex0x(p: PAnsiChar; no0x: boolean = false): cardinal;\r\n \r\n@@ -6231,9 +6232,19 @@ function ParseHex0x(p: PAnsiChar; no0x: boolean): cardinal;\n     v1 := Hex2Dec(p^);\r\n     if v1 < 0 then\r\n     begin\r\n+      if result > (High(cardinal) shr 4) then\r\n+      begin\r\n+        result := High(cardinal);\r\n+        break;\r\n+      end;\r\n       result := (result shl 4) or cardinal(v0);  // only one char left = 4-bit\r\n       break;\r\n     end;\r\n+    if result > (High(cardinal) shr 8) then\r\n+    begin\r\n+      result := High(cardinal);\r\n+      break;\r\n+    end;\r\n     result := (result shl 8) or (cardinal(v0) shl 4) or cardinal(v1); // 8-bit\r\n     inc(p);\r\n   until false;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18701\n+18702",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18701'\r\n+'2.4.18702'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.http.pas",
+          "status": "modified",
+          "additions": 8,
+          "deletions": 34,
+          "patch": "@@ -4083,41 +4083,15 @@ function THttpRequestContext.ProcessParseLine(var st: TProcessParseLine): boolea\n end;\r\n \r\n function THttpRequestContext.ReadChunkSize(const st: TProcessParseLine): boolean;\r\n-var\r\n-  p, first, e: PUtf8Char;\r\n begin\r\n   result := false;\r\n-  p := st.Line;\r\n-  if hroStrictFramingHeaders in Options then\r\n+  if (hroStrictFramingHeaders in Options) and\r\n+     ((st.LineLen = 0) or (ConvertHexToBin[st.Line^] > 15)) then\r\n   begin\r\n-    // parseHex0x returns a cardinal: check the significant digits before\r\n-    // conversion and require a size before any optional chunk extension\r\n-    e := p + st.LineLen;\r\n-    if (p = e) or\r\n-       (ConvertHexToBin[p^] > 15) then\r\n-    begin\r\n-      State := hrsErrorRejected;\r\n-      exit;\r\n-    end;\r\n-    while (p < e) and (p^ = '0') do\r\n-      inc(p);\r\n-    first := p;\r\n-    while (p < e) and (ConvertHexToBin[p^] <= 15) do\r\n-      inc(p);\r\n-    if p - first > 8 then\r\n-    begin\r\n-      State := hrsErrorPayloadTooLarge;\r\n-      exit;\r\n-    end;\r\n-    while (p < e) and (p^ in [' ', #9]) do\r\n-      inc(p);\r\n-    if (p < e) and (p^ <> ';') then\r\n-    begin\r\n-      State := hrsErrorRejected;\r\n-      exit;\r\n-    end;\r\n+    State := hrsErrorRejected;\r\n+    exit;\r\n   end;\r\n-  fContentLeft := ParseHex0x(st.Line, {no0x=}true);\r\n+  fContentLeft := ParseHex0x(pointer(st.Line), {no0x=}true);\r\n   if (fContentLeft > MaxHttpChunkSize) or\r\n      (fContentLeft > High(Int64) - ContentLength) or\r\n      ((ContentMaxSize > 0) and\r\n@@ -4922,7 +4896,7 @@ function THttpSocket.GetHeader(HeadersUnFiltered, NoHttpReset: boolean): boolean\n procedure THttpSocket.GetBody(DestStream: TStream);\r\n var\r\n   chunk: RawUtf8;\r\n-  len: PtrInt;\r\n+  len: cardinal;\r\n   bytes: Int64;\r\n   chunksize: TTemp32; // 32 bits chunk length in hexa\r\n begin\r\n@@ -4954,14 +4928,14 @@ procedure THttpSocket.GetBody(DestStream: TStream);\n         until false;\r\n         break;\r\n       end;\r\n-      if len > MaxHttpChunkSize then // allow up to 256 MB chunk\r\n+      if len > cardinal(MaxHttpChunkSize) then // allow up to 256 MB chunk\r\n         ESizeOverflow.RaiseFmt(self, 'GetBody: chunk len=%d', [len]);\r\n       if (Http.ContentMaxSize > 0) and\r\n          (Http.ContentLength + len > Http.ContentMaxSize) then\r\n         ESizeOverflow.RaiseFmt(self, 'GetBody: chunked', []);\r\n       if DestStream <> nil then\r\n       begin\r\n-        if length({%H-}chunk) < len then\r\n+        if cardinal(length({%H-}chunk)) < len then\r\n           FastSetString(chunk, nil, len + len shr 3); // +shr 3 to avoid realloc\r\n         SockInRead(pointer(chunk), len);\r\n         DestStream.WriteBuffer(pointer(chunk)^, len);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 0,
+          "patch": "@@ -7812,6 +7812,10 @@ procedure TTestCoreBase.NumericalConversionsSlow(Sender: TObject);\n   CheckEqual(length(a), SizeOf(Int64) * 2);\r\n   for i := 1 to length(a) do\r\n     Check(a[1] = 'f');\r\n+  CheckEqual(ParseHex0x('0xffffffff'), High(cardinal));\r\n+  CheckEqual(ParseHex0x('0x100000000'), High(cardinal));\r\n+  CheckEqual(ParseHex0x('123456789a', true), High(cardinal));\r\n+  CheckEqual(ParseHex0x('00000000fffffffe;ext', true), $fffffffe);\r\n   CheckEqual(ParseHex0x('0x3f',   {no0x=}false), $3f, '3f');\r\n   CheckEqual(ParseHex0x('0x3ff',  {no0x=}false), $3ff, '3ff');\r\n   CheckEqual(ParseHex0x(' 0x3ff', {no0x=}false), $3ff, '3ff2');\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -15383,7 +15383,7 @@ procedure TNetworkProtocols.DoHttpBodySpans(Sender: TObject);\n     CheckEqual(st.Len, length(NEXT), 'chunk trailers and pipelined suffix');\r\n     if st.Len = length(NEXT) then\r\n       CheckEqual(CompareBuf(NEXT, st.P, st.Len), 0);\r\n-    // A chunk size must fit before ParseHex0x converts it to a cardinal.\r\n+    // An overflowing hexadecimal size must exceed the chunk limit.\r\n     Init(FIRST + 'Transfer-Encoding: chunked'#13#10#13#10 +\r\n       '100000000'#13#10, true);\r\n     Check(ctx.ProcessRead(st, false));\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "refactor",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.base",
+        "mormot.net.http"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "eb2909fa501bcf4323e7feb7b90405a4f12b4423",
+      "short_sha": "eb2909fa",
+      "subject": "net: fixes and simplification to proxy connection affinity",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T20:03:08Z",
+      "url": "https://github.com/synopse/mORMot2/commit/eb2909fa501bcf4323e7feb7b90405a4f12b4423",
+      "parents": [
+        "d816c08a8f2ce15e840f3edc3c6f0e8a576793f6"
+      ],
+      "stats": {
+        "additions": 184,
+        "deletions": 199,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "ex/http-server-wapt/test_connection_affinity.py",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 0,
+          "patch": "@@ -74,6 +74,8 @@ def reply(self, body=b\"\"):\n         self.send_header(\"X-Origin-Requests\", str(self.requests))\n         if status == 401:\n             self.send_header(\"WWW-Authenticate\", \"NTLM\")\n+        if self.path == \"/extension\":\n+            self.send_header(\"Connection\", \"close-notify\")\n         if self.path == \"/close\":\n             # Close need not be the first Connection token.\n             self.send_header(\"Connection\", \"keep-alive, close\")\n@@ -221,6 +223,7 @@ def closed(sock):\n                         assert origin.accepted == 1, origin.accepted\n                         assert request(a, \"/local/local.txt\")[::2] == (0, b\"local\")\n                         assert request(a, \"/challenge\", status=401)[0] == first\n+                        assert request(a, \"/extension\") == (first, \"\", b\"ok\")\n                         assert request(a, method=\"HEAD\")[0] == first\n                         assert request(a, \"/chunked-response\") == (first, \"\", b\"abcde\")\n                         assert request(a, method=\"POST\", headers=b\"Content-Length: 3\\r\\n\",\n@@ -262,6 +265,13 @@ def closed(sock):\n                                 b\"5\\r\\nabcde\\r\\n0\\r\\n\\r\\n\", 413)\n                         closed(a)\n                     wait_for(lambda: origin.active_count() == 0, \"rejected chunked upload leaked\")\n+                    with connect() as a:\n+                        request(a)\n+                        request(a, \"/limited/upload\", \"POST\", b\"Transfer-Encoding: chunked\\r\\n\",\n+                                b\"3\\r\\nabc\\r\\n2\\r\\nde\\r\\n0\\r\\n\\r\\n\", 413)\n+                        closed(a)\n+                    wait_for(lambda: origin.active_count() == 0, \"cumulative limit leaked\")\n+\n                     print(\"Connection affinity OK; 100 requests used one origin TCP connection\")\n                 except BaseException:\n                     log.flush()",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18700\n+18701",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18700'\r\n+'2.4.18701'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 76,
+          "deletions": 136,
+          "patch": "@@ -1376,8 +1376,7 @@   THttpAsyncServerConnection = class(THttpAsyncConnection)\n     fResolvedForwardedFor: RawUtf8; // optional verified per-request chain\r\n     fProxyIdle: THttpAsyncExchange; // owned reference; protected by fRelayWorkSafe\r\n     fPeer: TIpAddr;                 // immutable until Recycle()\r\n-    function AcquireProxyIdle: THttpAsyncExchange;\r\n-    function TakeProxyIdle: THttpAsyncExchange;\r\n+    function AcquireProxyIdle(Take: boolean = false): THttpAsyncExchange;\r\n     procedure DropProxyIdle;\r\n     procedure CheckProxyIdle;\r\n     procedure SavePeerAddress(const aRemoteIP: TNetAddr);\r\n@@ -1698,12 +1697,11 @@   THttpAsyncExchange = class(TAsyncConnectionRelay)\n     procedure PumpHead;\r\n     procedure FinishFront;\r\n     function ReuseBackend: TNetResult;\r\n-    function FinishBackend: boolean;\r\n+    function FinishBackend(AllowPark: boolean): boolean;\r\n     procedure ProcessParked(aWork: TAsyncRelayWork);\r\n     procedure WakeReuse;\r\n     procedure CloseParkedFront;\r\n     procedure OnParked; virtual;\r\n-    procedure CloseBackend;\r\n     procedure ProcessWork(aOwner: TAsyncConnections;\r\n       aWork: TAsyncRelayWork); override;\r\n     // policy callback: validate the upstream status and filter its headers\r\n@@ -7470,34 +7468,25 @@ function THttpAsyncServerConnection.HasProxyAffinity: boolean;\n   result := fProxyIdle <> nil; // caller owns the frontend endpoint lock\r\n end;\r\n \r\n-function THttpAsyncServerConnection.AcquireProxyIdle: THttpAsyncExchange;\r\n+function THttpAsyncServerConnection.AcquireProxyIdle(Take: boolean): THttpAsyncExchange;\r\n begin\r\n   result := nil;\r\n   if fProxyIdle = nil then\r\n     exit;\r\n   fOwner.fRelayWorkSafe.Lock;\r\n   result := fProxyIdle;\r\n-  if result <> nil then\r\n+  if Take then\r\n+    fProxyIdle := nil // transfer the frontend's reference\r\n+  else if result <> nil then\r\n     result.Retain;\r\n   fOwner.fRelayWorkSafe.UnLock;\r\n end;\r\n \r\n-function THttpAsyncServerConnection.TakeProxyIdle: THttpAsyncExchange;\r\n-begin\r\n-  result := nil;\r\n-  if fProxyIdle = nil then\r\n-    exit;\r\n-  fOwner.fRelayWorkSafe.Lock;\r\n-  result := fProxyIdle;\r\n-  fProxyIdle := nil;\r\n-  fOwner.fRelayWorkSafe.UnLock;\r\n-end;\r\n-\r\n procedure THttpAsyncServerConnection.DropProxyIdle;\r\n var\r\n   pair: THttpAsyncExchange;\r\n begin\r\n-  pair := TakeProxyIdle;\r\n+  pair := AcquireProxyIdle({Take=}true);\r\n   if pair <> nil then\r\n     try\r\n       pair.Abort;\r\n@@ -8893,13 +8882,24 @@ procedure THttpAsyncExchange.PumpRead(d: TAsyncRelayDirection; ReadReady: boolea\n         h.fRd.Remove(n);\r\n         result := fWorkOwner.QueueRelayWork(self, RELAY_WRITE_WORK[d]);\r\n       end;\r\n-      exit;\r\n-    end;\r\n-    if (d = ardReverse) and\r\n-       not (nfHeadersParsed in h.fHttp.HeaderFlags) then\r\n+    end\r\n+    else if (d = ardReverse) and\r\n+            not (nfHeadersParsed in h.fHttp.HeaderFlags) then\r\n       result := ReadHeaders(THttpAsyncClientConnection(h), yielded)\r\n     else\r\n       result := ReadBody(h, d);\r\n+    if not result then\r\n+    begin\r\n+      if d = ardReverse then\r\n+        GatewayError\r\n+      else if h.fHttp.State = hrsErrorPayloadTooLarge then\r\n+      begin\r\n+        GatewayError(HTTP_PAYLOADTOOLARGE);\r\n+        fWorkOwner.QueueRelayWork(self, [arwReverseArm]);\r\n+      end\r\n+      else\r\n+        Abort;\r\n+    end;\r\n   end;\r\n \r\n   function NeedInput: boolean;\r\n@@ -8940,18 +8940,7 @@ procedure THttpAsyncExchange.PumpRead(d: TAsyncRelayDirection; ReadReady: boolea\n   try\r\n     h := THttpAsyncConnection(c);\r\n     if not Parse then\r\n-    begin\r\n-      if d = ardReverse then\r\n-        GatewayError\r\n-      else if h.fHttp.State = hrsErrorPayloadTooLarge then\r\n-      begin\r\n-        GatewayError(HTTP_PAYLOADTOOLARGE);\r\n-        fWorkOwner.QueueRelayWork(self, [arwReverseArm]);\r\n-      end\r\n-      else\r\n-        Abort;\r\n       exit;\r\n-    end;\r\n     if yielded or\r\n        not NeedInput then\r\n       exit;\r\n@@ -8970,18 +8959,7 @@ procedure THttpAsyncExchange.PumpRead(d: TAsyncRelayDirection; ReadReady: boolea\n     end;\r\n     if (received\n... [truncated, 7759 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.http.pas",
+          "status": "modified",
+          "additions": 89,
+          "deletions": 61,
+          "patch": "@@ -438,6 +438,7 @@   THttpRequestContext = record\n     function DoProcessParseLine(var st: TProcessParseLine; Len: PtrInt): boolean;\r\n     function ParseStrictFramingHeader(P: PUtf8Char; PLen: PtrInt;\r\n       out Header: THttpHeader): boolean;\r\n+    function ReadChunkSize(const st: TProcessParseLine): boolean;\r\n     function ReadBodySize(var st: TProcessParseLine): PtrInt;\r\n       {$ifdef HASINLINE} inline; {$endif}\r\n     procedure AdvanceReadBody(var st: TProcessParseLine);\r\n@@ -3417,6 +3418,7 @@ function THttpRequestContext.ParseStrictFramingHeader(P: PUtf8Char;\n   PLen: PtrInt; out Header: THttpHeader): boolean;\r\n var\r\n   colon, v, e, q: PUtf8Char;\r\n+  left: PtrInt;\r\n   len: Int64;\r\n   digit: integer;\r\n   authority, name, port: RawUtf8;\r\n@@ -3459,6 +3461,22 @@ function THttpRequestContext.ParseStrictFramingHeader(P: PUtf8Char;\n     if not HttpParseHostAuthority(authority, name, port) then\r\n       exit;\r\n   end\r\n+  else if (colon - P = 10) and\r\n+          IdemPChar(P, 'CONNECTION:') then\r\n+  begin\r\n+    Header := hhConnection;\r\n+    left := e - v;\r\n+    while (v <> nil) and\r\n+          (left > 0) do\r\n+      case GetNextItemBufferLen(v, left, ',', q, {TrimValue=}true) of\r\n+        5: if IdemPChar(q, 'CLOSE') then\r\n+             include(HeaderFlags, hfConnectionClose);\r\n+        7: if IdemPChar(q, 'UPGRADE') then\r\n+             include(HeaderFlags, hfConnectionUpgrade);\r\n+       10: if IdemPChar(q, 'KEEP-ALIVE') then\r\n+             include(HeaderFlags, hfConnectionKeepAlive);\r\n+      end;\r\n+  end\r\n   else if (colon - P = 14) and\r\n           IdemPChar(P, 'CONTENT-LENGTH:') then\r\n   begin\r\n@@ -3494,7 +3512,7 @@ function THttpRequestContext.ParseStrictFramingHeader(P: PUtf8Char;\n   else\r\n   begin\r\n     Header := KnownHttpHeader(P);\r\n-    if (Header in [hhContentLength, hhTransferEncoding]) or\r\n+    if (Header in [hhContentLength, hhTransferEncoding, hhConnection]) or\r\n        ((hroStrictRequestHost in Options) and\r\n         (Header = hhHost)) then\r\n       Header := hhUnknown; // no approximate match for framing fields\r\n@@ -3505,7 +3523,7 @@ function THttpRequestContext.ParseStrictFramingHeader(P: PUtf8Char;\n procedure THttpRequestContext.ParseHeader(P: PUtf8Char; PLen: PtrInt;\r\n   HeadersUnFiltered: boolean);\r\n var\r\n-  P1, P2, PEnd: PUtf8Char;\r\n+  P1, P2: PUtf8Char;\r\n   header: THttpHeader;\r\n begin\r\n   if P = nil then\r\n@@ -3586,30 +3604,13 @@ procedure THttpRequestContext.ParseHeader(P: PUtf8Char; PLen: PtrInt;\n         // always add to headers - 'host:' sometimes parsed directly\r\n       end;\r\n     hhConnection: // connection: close/upgrade/keep-alive\r\n+      if hroStrictFramingHeaders in Options then\r\n+      begin\r\n+        if not HeadersUnFiltered then\r\n+          exit;\r\n+      end\r\n+      else\r\n       begin\r\n-        if hroStrictFramingHeaders in Options then\r\n-        begin\r\n-          // A close token may appear after another connection option.\r\n-          PEnd := P + PLen;\r\n-          P1 := P + 11;\r\n-          while P1 < PEnd do\r\n-          begin\r\n-            while (P1 < PEnd) and\r\n-                  (P1^ in [' ', #9, ',']) do\r\n-              inc(P1);\r\n-            P := P1;\r\n-            while (P1 < PEnd) and\r\n-                  not (P1^ in [' ', #9, ',']) do\r\n-              inc(P1);\r\n-            if (P1 - P = 5) and\r\n-               IdemPChar(P, 'CLOSE') then\r\n-              include(HeaderFlags, hfConnectionClose);\r\n-            while (P1 < PEnd) and\r\n-                  (P1^ <> ',') do\r\n-              inc(P1);\r\n-          end;\r\n-          P := P2;\r\n-        end;\r\n         // 'CONNECTION: '\r\n         P := GotoNextNotSpace(P + 11);\r\n         case PCardinal(P)^ or $20202020 of\r\n@@ -4081,6 +4082,54 @@ function THttpRequestContext.ProcessParseLine(var st: TProcessParseLine): boolea\n   end;\r\n end;\r\n \r\n+function THttpRequestContext.ReadChunkSize(const st: TProcessParseLine): boolean;\r\n+var\r\n+  p, first, e: PUtf8Char;\r\n+begin\r\n+  result := false;\r\n+  p := st.Line;\r\n+  if hroStrictFramingHeaders in Options then\r\n+  begin\r\n+    //\n... [truncated, 4694 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 7,
+          "deletions": 0,
+          "patch": "@@ -15383,6 +15383,13 @@ procedure TNetworkProtocols.DoHttpBodySpans(Sender: TObject);\n     CheckEqual(st.Len, length(NEXT), 'chunk trailers and pipelined suffix');\r\n     if st.Len = length(NEXT) then\r\n       CheckEqual(CompareBuf(NEXT, st.P, st.Len), 0);\r\n+    // A chunk size must fit before ParseHex0x converts it to a cardinal.\r\n+    Init(FIRST + 'Transfer-Encoding: chunked'#13#10#13#10 +\r\n+      '100000000'#13#10, true);\r\n+    Check(ctx.ProcessRead(st, false));\r\n+    ctx.ParseHeaderFinalize;\r\n+    Check(ctx.ProcessReadBodySpan(st, 1) = hbrInvalid, 'oversized chunk');\r\n+    Check(ctx.State = hrsErrorPayloadTooLarge, 'chunk size overflow');\r\n     // legacy memory and stream paths still receive the same bytes and suffix\r\n     Init(FIRST + 'Content-Length: 7'#13#10#13#10 + BODY + NEXT, false);\r\n     Check(ctx.ProcessRead(st, false));\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Network",
+        "Samples",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "d816c08a8f2ce15e840f3edc3c6f0e8a576793f6",
+      "short_sha": "d816c08a",
+      "subject": "net: maintain the local HTTP/1.1 connection in reverse proxy mode",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T16:00:29Z",
+      "url": "https://github.com/synopse/mORMot2/commit/d816c08a8f2ce15e840f3edc3c6f0e8a576793f6",
+      "parents": [
+        "b30428fbcc28534e54dd1f044f1fb9490b074fbe"
+      ],
+      "stats": {
+        "additions": 897,
+        "deletions": 68,
+        "files": 7
+      },
+      "files": [
+        {
+          "path": "ex/http-server-wapt/README.md",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 0,
+          "patch": "@@ -131,8 +131,14 @@ python3 test_virtual_hosts.py ./waptserver --acme\n python3 test_virtual_hosts.py ./waptserver --acme-pending\n python3 test_acme_first_issuance.py ./waptserver\n python3 test_preprocess.py ./waptserver\n+python3 test_connection_affinity.py ./waptserver\n ```\n \n+The affinity regression uses a persistent HTTP/1.1 origin and checks TCP\n+accept counts, separate frontend identities, chunked requests and responses,\n+local responses between origin requests, and closure in either direction.\n+Run it also on Windows with `--schannel`.\n+\n The preprocessing regression checks strict offline validation and starts a\n TLS listener using shared route fragments and repeated CLI definitions. On\n Windows, also run `test_preprocess.py ./waptserver.exe --schannel`.",
+          "patch_truncated": false
+        },
+        {
+          "path": "ex/http-server-wapt/proxy-configuration.md",
+          "status": "modified",
+          "additions": 14,
+          "deletions": 1,
+          "patch": "@@ -732,10 +732,23 @@ The files rotate daily and can be collected by a log agent.\n | `reverse-proxy`, `rewrite-host`, `forward-ssl-auth` | All default `false`. Enable WAPT forwarding, override outbound Host, and export verified WAPT TLS identity, respectively. |\n | `websocket`, `allow-range` | Default `false` on WAPT reverse routes. Set `websocket: true` for WebSocket upgrades and `allow-range: true` to let the origin answer Range requests. Disallowed upgrades receive `400`. Disallowed Range requests receive `501`. |\n | `max-request-bytes` | Default `0`. Sets a route body limit in bytes. Zero or negative removes the route-specific limit. Greater limits cannot override a lower native limit. |\n-| `stream-fixed-length` | The WAPT sample enables fixed-length streaming for every reverse route. Incoming chunked uploads use buffered forwarding, subject to the native 8 MiB body limit. WebSocket upgrades require the streaming path. |\n+| `stream-fixed-length` | The WAPT sample enables streaming for every reverse route. Chunked uploads stream with affinity enabled and otherwise use buffered forwarding; both retain the native 8 MiB chunked-request limit. WebSocket upgrades require streaming. |\n+| `connection-affinity` | Default `true` for WAPT reverse routes (`false` in the generic native proxy). Dedicate one HTTP/1.1 origin socket to each frontend connection. Never share it with another client. |\n | `return-status`, `redirect` | Terminal handlers use no `source`. Use a status from 400 to 599 for a local error, or use `redirect` with an optional 301, 302, 303, 307, or 308 status. Redirect defaults to 302. ACLs and methods still apply. |\n | `request-headers`, `response-headers` | Optional header policy objects. See below. |\n \n+With affinity, every reverse route used on the same frontend connection must\n+select the same configured TCP origin, resolved address, and outgoing Host.\n+A different origin or a non-affine reverse route receives 421; local routes\n+may run between origin requests. The origin must support HTTP/1.1 persistence.\n+If it closes, the frontend also closes; the proxy does not replay a request or\n+silently replace connection-bound authentication state. Set `connection-affinity`\n+to `false` on all reverse routes of a host to retain the previous per-request\n+upstream behavior, e.g. for an origin that always closes or mixed origins.\n+Chunked requests are decoded and re-chunked (trailers are not forwarded). The\n+body cap still applies; an oversized later chunk may be rejected after earlier\n+bytes have reached the origin.\n+\n The WAPT sample sets a 60-second inactivity window. Route limits count\n HTTP body bytes, excluding chunk framing and later WebSocket messages.\n Large declared requests can be rejected before the body is read.",
+          "patch_truncated": false
+        },
+        {
+          "path": "ex/http-server-wapt/test_connection_affinity.py",
+          "status": "added",
+          "additions": 292,
+          "deletions": 0,
+          "patch": "@@ -0,0 +1,292 @@\n+\"\"\"Wire regression: one dedicated HTTP/1.1 origin per WAPT TLS connection.\n+\n+Run: python3 test_connection_affinity.py ./waptserver [--schannel] [--tls13]\n+Requires Python 3.8+ and the OpenSSL CLI, like test_virtual_hosts.py.\n+\"\"\"\n+import argparse\n+import http.client\n+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n+import json\n+from pathlib import Path\n+import socket\n+import ssl\n+import subprocess\n+import tempfile\n+from threading import Lock, Thread\n+import time\n+\n+\n+class Origin(ThreadingHTTPServer):\n+    daemon_threads = True\n+\n+    def __init__(self):\n+        super().__init__((\"127.0.0.1\", 0), Handler)\n+        self.lock = Lock()\n+        self.accepted = 0\n+        self.active = {}\n+\n+    def get_request(self):\n+        sock, addr = super().get_request()\n+        with self.lock:\n+            self.accepted += 1\n+            self.active[sock] = self.accepted\n+        return sock, addr\n+\n+    def close_request(self, sock):\n+        with self.lock:\n+            self.active.pop(sock, None)\n+        super().close_request(sock)\n+\n+    def session(self, sock):\n+        with self.lock:\n+            return self.active[sock]\n+\n+    def disconnect(self, session):\n+        with self.lock:\n+            sock = next(s for s, n in self.active.items() if n == session)\n+            sock.shutdown(socket.SHUT_RDWR)\n+\n+    def active_count(self):\n+        with self.lock:\n+            return len(self.active)\n+\n+    @property\n+    def url(self):\n+        return \"http://127.0.0.1:\" + str(self.server_port)\n+\n+\n+class Handler(BaseHTTPRequestHandler):\n+    protocol_version = \"HTTP/1.1\"\n+\n+    def setup(self):\n+        super().setup()\n+        self.session = self.server.session(self.request)\n+        self.requests = 0\n+\n+    def log_message(self, *args):\n+        pass\n+\n+    def reply(self, body=b\"\"):\n+        self.requests += 1\n+        status = 401 if self.path == \"/challenge\" else 200\n+        self.send_response(status)\n+        self.send_header(\"X-Origin-Session\", str(self.session))\n+        self.send_header(\"X-Origin-Requests\", str(self.requests))\n+        if status == 401:\n+            self.send_header(\"WWW-Authenticate\", \"NTLM\")\n+        if self.path == \"/close\":\n+            # Close need not be the first Connection token.\n+            self.send_header(\"Connection\", \"keep-alive, close\")\n+            self.close_connection = True\n+        if self.path == \"/chunked-response\":\n+            self.send_header(\"Transfer-Encoding\", \"chunked\")\n+            self.end_headers()\n+            self.wfile.write(b\"3\\r\\nabc\\r\\n2\\r\\nde\\r\\n0\\r\\n\\r\\n\")\n+        else:\n+            self.send_header(\"Content-Length\", str(len(body)))\n+            self.end_headers()\n+            if self.command != \"HEAD\":\n+                self.wfile.write(body)\n+\n+    def do_GET(self):\n+        self.reply(b\"ok\")\n+\n+    def do_HEAD(self):\n+        self.reply(b\"ok\")\n+\n+    def do_POST(self):\n+        if self.headers.get(\"Transfer-Encoding\", \"\").lower() == \"chunked\":\n+            body = bytearray()\n+            while True:\n+                line = self.rfile.readline()\n+                if not line:\n+                    return  # the proxy rejected/truncated the upload\n+                size = int(line.split(b\";\", 1)[0], 16)\n+                if not size:\n+                    while self.rfile.readline() not in (b\"\\r\\n\", b\"\"):\n+                        pass\n+                    break\n+                data = self.rfile.read(size)\n+                if len(data) != size or self.rfile.read(2) != b\"\\r\\n\":\n+                    return\n+                body.extend(data)\n+            self.reply(body)\n+        else:\n+            self.reply(self.rfile.read(int(self.headers.get(\"Content-Length\", \"0\"))))\n+\n+\n+def wait_for(test, description, timeout=6):\n+    end = time.monotonic() + timeout\n+    while time.monotonic() < end:\n+        if test():\n+            return\n+        time.sleep(0.02)\n+    raise AssertionError(description)\n+\n+\n+def openssl(*args):\n+    subprocess.run\n... [truncated, 9075 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "ex/http-server-wapt/waptproxy.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 0,
+          "patch": "@@ -179,12 +179,15 @@ constructor TWaptRouteSettings.Create;\n begin\n   inherited Create;\n   RequireClientCertificate := true; // public WAPT locations must opt out explicitly\n+  ConnectionAffinity := true; // do not share or silently replace an agent session\n end;\n \n procedure TWaptRouteSettings.Configure;\n var\n   uri: TUri;\n begin\n+  if not ReverseProxy then\n+    ConnectionAffinity := false;\n   if (ReturnStatus <> 0) or (Redirect <> '') then\n   begin\n     if fServeFile then",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18699\n+18700",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18699'\r\n+'2.4.18700'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 504,
+          "deletions": 59,
+          "patch": "@@ -1312,6 +1312,8 @@   THttpAsyncClientConnection = class(THttpAsyncConnection)\n     procedure BeforeDestroy; override;\r\n     function OnRead: TPollAsyncSocketOnReadWrite; override;\r\n     function AfterWrite: TPollAsyncSocketOnReadWrite; override;\r\n+    function PrepareRequestHeaders(\r\n+      exchange: THttpAsyncExchange): TPollAsyncSocketOnReadWrite;\r\n     function NotifyStateChange(state: TOnHttpClientState;\r\n       aStartFailed: boolean = false): TPollAsyncSocketOnReadWrite;\r\n       {$ifdef HASINLINE} inline; {$endif}\r\n@@ -1372,7 +1374,12 @@   THttpAsyncServerConnection = class(THttpAsyncConnection)\n     fAuthUser: RawUtf8;             // transient copy during Recycle()\r\n     fOriginalRemoteIP: RawUtf8;     // initial RemoteIP with legacy local convention\r\n     fResolvedForwardedFor: RawUtf8; // optional verified per-request chain\r\n+    fProxyIdle: THttpAsyncExchange; // owned reference; protected by fRelayWorkSafe\r\n     fPeer: TIpAddr;                 // immutable until Recycle()\r\n+    function AcquireProxyIdle: THttpAsyncExchange;\r\n+    function TakeProxyIdle: THttpAsyncExchange;\r\n+    procedure DropProxyIdle;\r\n+    procedure CheckProxyIdle;\r\n     procedure SavePeerAddress(const aRemoteIP: TNetAddr);\r\n     function GetPeerIP: RawUtf8;\r\n     procedure AfterCreate; override;\r\n@@ -1407,6 +1414,9 @@   THttpAsyncServerConnection = class(THttpAsyncConnection)\n     function WriteChunk(Data: pointer; Len: integer): boolean;\r\n     procedure DoAfterResponse;\r\n   public\r\n+    /// true while this frontend owns a dedicated idle origin connection\r\n+    function HasProxyAffinity: boolean;\r\n+      {$ifdef HASINLINE} inline; {$endif}\r\n     /// verified TLS client leaf certificate in DER, or empty\r\n     // - optionally return the cached RFC 2253 subject DN, not a re-parsed DER\r\n     function VerifiedClientCertificate(Subject: PRawUtf8 = nil): RawByteString;\r\n@@ -1661,7 +1671,11 @@   THttpAsyncExchange = class(TAsyncConnectionRelay)\n     fSharedFlags: set of (fConnected, fBackendClosed, fTimedOut); // under fSafe\r\n     // writer-owned state after attachment: never mix with fSharedFlags\r\n     fFlags: set of (fRequestDone, fResponseDone, fFinalStarted, fCloseFront,\r\n-      fChunkedResponse, fHttp10, fStopUpload, fFrontFinished, fBackFinished, fUpgraded);\r\n+      fChunkedResponse, fHttp10, fStopUpload, fFrontFinished, fBackFinished,\r\n+      fUpgraded, fBackParked);\r\n+    fAffinity, fKeepBackend, fChunkedRequest: boolean; // immutable after Start\r\n+    fWaitingReuse: boolean; // writer-owned after publication\r\n+    fOriginKey, fReuseUri, fReuseHeaders, fReuseHost: RawUtf8;\r\n     fArmed: set of TAsyncRelayDirection;\r\n     fHead: RawUtf8;\r\n     fUpgrade: RawUtf8; // immutable after Start\r\n@@ -1683,6 +1697,12 @@   THttpAsyncExchange = class(TAsyncConnectionRelay)\n     procedure PumpRead(d: TAsyncRelayDirection; ReadReady: boolean);\r\n     procedure PumpHead;\r\n     procedure FinishFront;\r\n+    function ReuseBackend: TNetResult;\r\n+    function FinishBackend: boolean;\r\n+    procedure ProcessParked(aWork: TAsyncRelayWork);\r\n+    procedure WakeReuse;\r\n+    procedure CloseParkedFront;\r\n+    procedure OnParked; virtual;\r\n     procedure CloseBackend;\r\n     procedure ProcessWork(aOwner: TAsyncConnections;\r\n       aWork: TAsyncRelayWork); override;\r\n@@ -1697,7 +1717,8 @@   THttpAsyncExchange = class(TAsyncConnectionRelay)\n     // only through Release, via Start's finally block\r\n     function Start(Front: THttpAsyncServerConnection; var Url: TUri;\r\n       const Addr: TNetAddr; const Headers: RawUtf8;\r\n-      const Upgrade: RawUtf8 = ''; const Host: RawUtf8 = ''): cardinal;\r\n+      const Upgrade: RawUtf8 = ''; const Host: RawUtf8 = '';\r\n+      Affinity: boolean = false): cardinal;\r\n   end;\r\n \r\n const\r\n@@ -4090,6 +4111,8 @@ function TAsyncConnectionsSockets.Stop(connection: TPollAsyncConnection;\n     begin\r\n       if connection.HasFlagFast(f\n... [truncated, 24247 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.http.pas",
+          "status": "modified",
+          "additions": 35,
+          "deletions": 2,
+          "patch": "\n... [truncated, 2453 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 41,
+          "deletions": 4,
+          "patch": "\n... [truncated, 5292 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Samples"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.proxy"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "b30428fbcc28534e54dd1f044f1fb9490b074fbe",
+      "short_sha": "b30428fb",
+      "subject": "net: fixed GPF during TRtspOverHttpServer.ConnectionCreate tests",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T15:16:06Z",
+      "url": "https://github.com/synopse/mORMot2/commit/b30428fbcc28534e54dd1f044f1fb9490b074fbe",
+      "parents": [
+        "40c2c56019befb3c36a31778d8a111aba43c12b4"
+      ],
+      "stats": {
+        "additions": 4,
+        "deletions": 2,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18698\n+18699",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18698'\r\n+'2.4.18699'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -6532,6 +6532,8 @@ function TAsyncServer.ProcessAcceptedConnection(var client: TNetSocket;\n       exit;\r\n     end;\r\n     client := nil; // ConnectionCreate transferred ownership\r\n+    if connection = nil then\r\n+      exit; // e.g. from TRtspOverHttpServer.ConnectionCreate\r\n     if aHttp10Port then\r\n       connection.SetFlag(fHttp10Port);\r\n     connection.fTlsDeadline := deadline;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "high"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.async"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "40c2c56019befb3c36a31778d8a111aba43c12b4",
+      "short_sha": "40c2c560",
+      "subject": "net: some fixes to latest patches",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T15:09:20Z",
+      "url": "https://github.com/synopse/mORMot2/commit/40c2c56019befb3c36a31778d8a111aba43c12b4",
+      "parents": [
+        "0e1c054e63cdf0f21d3e17e1757017435a585c3f"
+      ],
+      "stats": {
+        "additions": 197,
+        "deletions": 57,
+        "files": 6
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.fpcx64mm.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 3,
+          "patch": "@@ -1222,8 +1222,7 @@   TMediumFreeBlock = record\n   TLargeBlockHeader = record\r\n     PreviousLargeBlockHeader: PLargeBlockHeader;\r\n     NextLargeBlockHeader: PLargeBlockHeader;\r\n-    // <> 0 once reused by FPCMM_LARGECACHE, i.e. no longer zeroed by the OS\r\n-    Reused: PtrUInt;\r\n+    Reused: PtrUInt; // <> 0 once reused by FPCMM_LARGECACHE\r\n     BlockSizeAndFlags: PtrUInt;\r\n   end;\r\n \r\n@@ -3803,7 +3802,7 @@ function GetHeapStatus(const context: ShortString; smallblockstatuscount,\n     WriteHeapStatusDetail(Medium, ' Medium: ');\r\n     WriteHeapStatusDetail(Large,  ' Large:  ');\r\n     {$ifdef FPCMM_LARGECACHE}\r\n-    K(' Large Cache: ', LargeCacheBytes);\r\n+    K(' LargeCache: ', LargeCacheBytes);\r\n     LF('B');\r\n     {$endif FPCMM_LARGECACHE}\r\n     if SleepCount <> 0 then\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/lib/mormot.lib.openssl11.pas",
+          "status": "modified",
+          "additions": 7,
+          "deletions": 5,
+          "patch": "@@ -11943,7 +11943,7 @@   TOpenSslNetTls = class(TInterfacedObject, INetTls)\n     procedure AfterBind(Socket: TNetSocket; var Context: TNetTlsContext;\n       const ServerAddress: RawUtf8);\n     procedure AfterAccept(Socket: TNetSocket; const BoundContext: TNetTlsContext;\n-      LastError, CipherName: PRawUtf8; Async: boolean = false);\n+      LastError, CipherName: PRawUtf8; Async: boolean = false; Deadline: Int64 = 0);\n     function GetAcceptState(Deadline: PInt64 = nil): TNetTlsAcceptState;\n     function GetServerName(var HostName: RawUtf8): integer;\n     function GetCipherName: RawUtf8;\n@@ -12677,15 +12677,17 @@ procedure TOpenSslNetTls.FinishAccept;\n \n procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n   const BoundContext: TNetTlsContext; LastError, CipherName: PRawUtf8;\n-  Async: boolean);\n+  Async: boolean; Deadline: Int64);\n var\n   peer: ^TOpenSslNetTls;\n   prev: TOpenSslNetTls;\n begin\n   // this method is called on the Server side for each accepted client TCP socket\n   fRequireSni := Assigned(BoundContext.OnSelectCredential);\n   fAcceptState := tasReady;\n-  fAcceptDeadline := 0;\n+  if Deadline = 0 then\n+    Deadline := NetTlsAcceptDeadline(BoundContext.AcceptTimeoutMS);\n+  fAcceptDeadline := Deadline;\n   fSocket := Socket;\n   fVerifiedClientCertificate := '';\n   fVerifiedClientSubject := '';\n@@ -12711,12 +12713,12 @@ procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n     begin\n       // CheckIO will drive SSL_accept before consuming any application bytes.\n       SSL_set_accept_state(fSsl);\n-      fAcceptDeadline := NetTlsAcceptDeadline(BoundContext.AcceptTimeoutMS);\n       fAcceptState := tasWantRead;\n       exit;\n     end;\n     CheckProc(@SSL_accept, 'AfterAccept SSL_accept');\n     FinishAccept;\n+    fAcceptDeadline := 0;\n     if CipherName <> nil then\n       CipherName^ := GetCipherName;\n   finally\n@@ -12986,7 +12988,7 @@ procedure TOpenSslNetTls.CheckProc(proc: TOpenSSLProc; const ctx: ShortString);\n   if fClientSide then\n     endtix := 0\n   else\n-    endtix := NetTlsAcceptDeadline(fAcceptContext.AcceptTimeoutMS);\n+    endtix := fAcceptDeadline;\n   repeat\n     if (endtix <> 0) and\n        (GetTickCount64 >= endtix) then",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18695\n+18698",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18695'\r\n+'2.4.18698'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 72,
+          "deletions": 37,
+          "patch": "@@ -144,7 +144,6 @@   TPollAsyncConnection = class(TSynPersistent)\n     fHandle: TConnectionAsyncHandle;\r\n     // all state flags as 32-bit CAS: never write directly except before publication\r\n     fFlags: cardinal;\r\n-  protected\r\n     /// the current (reusable) receiving data buffer of this connection\r\n     fRd: TRawByteStringBuffer;\r\n     /// the current (reusable) sending data buffer of this connection\r\n@@ -157,6 +156,7 @@   TPollAsyncConnection = class(TSynPersistent)\n     fSecure: INetTls;\r\n     fTlsServerName: RawUtf8;\r\n     fTlsHostIndex: integer;\r\n+    fTlsDeadline: Int64; // immutable from accept until recycle\r\n     /// the thread currently set by ProcessRead - maybe nil e.g. on write\r\n     fReadThread: TSynThread;\r\n     // how many bytes have been transmitted via Send() and Recv() methods\r\n@@ -856,8 +856,9 @@   TAsyncConnections = class(TLoggedThread)\n     fLastOperationSec: TAsyncConnectionSec;\r\n     fLastOperationReleaseMemorySeconds: cardinal;\r\n     fKeepConnectionInstanceMS: cardinal;\r\n+    fTlsStarting: cardinal;  // handle being handed from the TLS listener to the poller\r\n     fLastOperationMS: Int64; // = GetTickCount64 as set by ProcessIdleTix()\r\n-    fTlsSweepTix: Int64; // owned by reader poll, or IOCP accept thread\r\n+    fTlsSweepTix: Int64;     // owned by reader poll, or IOCP accept thread\r\n     {$ifdef USE_WINIOCP}\r\n     fTlsWriteSweepTix: Int64; // accept owner, only when fTlsWriteCount > 0\r\n     {$endif USE_WINIOCP}\r\n@@ -1185,7 +1186,7 @@   TAsyncServer = class(TAsyncConnections)\n     // the internal thread pool\r\n     property MaxPending: integer\r\n       read fMaxPending write fMaxPending;\r\n-    /// maximum unfinished asynchronous TLS negotiations (0 = unlimited)\r\n+    /// maximum tracked TLS connections from admission to negotiation (0 = unlimited)\r\n     // - independent of thread count; synchronous providers keep their guard\r\n     property MaxTlsPending: integer\r\n       read fMaxTlsPending write fMaxTlsPending;\r\n@@ -2222,8 +2223,13 @@ function TPollAsyncSockets.Stop(connection: TPollAsyncConnection;\n         // is done now on Epoll/TWinIocp, or at next PollForPendingEvents()\r\n         fRead.Unsubscribe(sock, TPollSocketTag(connection))\r\n       else\r\n-        // close the socket even if not subscribed (e.g. HTTP/1.0)\r\n+      begin\r\n+        // the admission timer can beat the pool's synthetic first read\r\n+        if tlsPending and\r\n+           not connection.HasFlagFast(fFirstRead) then\r\n+          fRead.DeleteOnePending(TPollSocketTag(connection));\r\n         sock.ShutdownAndClose({rdwr=}false);\r\n+      end;\r\n       {$endif USE_WINIOCP}\r\n       result := true;\r\n     end\r\n@@ -2671,6 +2677,9 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n   tlsState, tlsNext: TNetTlsAcceptState;\r\n   tlsEvents: TPollSocketEvents;\r\n   tlsCompleted: boolean;\r\n+  {$ifdef USE_WINIOCP}\r\n+  repost: TWinIocpEvent;\r\n+  {$endif USE_WINIOCP}\r\n   temp: array[0..$7fff] of byte; // up to 32KB moved to small reusable fRd.Buffer\r\n begin\r\n   result := true; // if closed or properly read: don't retry\r\n@@ -2757,6 +2766,12 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n         if (not connection.HasFlagFast(fFirstRead)) and\r\n            (not connection.SetFlag(fFirstRead)) then\r\n         begin\r\n+          if connection.HasFlagFast(fTlsPending) and\r\n+             (mormot.core.os.GetTickCount64 >= connection.fTlsDeadline) then\r\n+          begin\r\n+            CloseConnection(connection, 'TLS accept timeout');\r\n+            exit;\r\n+          end;\r\n           // calls e.g. TAsyncServer.OnFirstReadDoTls\r\n           if not connection.OnFirstRead(self) then\r\n           begin\r\n@@ -2984,9 +2999,13 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n           // ownership without posting another WSARecv or zero-byte WSASend:\r\n           // this retry is only for short connection-lock contention\r\n           if pseWrite in pse then\r\n-            fIocpRecvSend.Enqueue(IocpSub, wieCustom1)\r\n+            repost :\n... [truncated, 6528 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -1306,8 +1306,9 @@   TNetTlsContext = record\n     // GetAcceptState() until complete; no plaintext is exposed before validation\r\n     // - LastError and CipherName are synchronous outputs only; no caller-owned\r\n     // pointer may be retained by an asynchronous provider\r\n+    // - Deadline is an optional absolute GetTickCount64 time set at admission\r\n     procedure AfterAccept(Socket: TNetSocket; const BoundContext: TNetTlsContext;\r\n-      LastError, CipherName: PRawUtf8; Async: boolean = false);\r\n+      LastError, CipherName: PRawUtf8; Async: boolean = false; Deadline: Int64 = 0);\r\n     /// query initial server negotiation state (and its absolute monotonic deadline)\r\n     // - tasReady means no initial negotiation is pending; tasUnsupported means\r\n     // the provider requires synchronous AfterAccept\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.windows.inc",
+          "status": "modified",
+          "additions": 5,
+          "deletions": 3,
+          "patch": "@@ -2682,7 +2682,7 @@ type\n     procedure AfterBind(Socket: TNetSocket; var Context: TNetTlsContext;\r\n       const ServerAddress: RawUtf8);\r\n     procedure AfterAccept(Socket: TNetSocket; const BoundContext: TNetTlsContext;\r\n-      LastError, CipherName: PRawUtf8; Async: boolean = false);\r\n+      LastError, CipherName: PRawUtf8; Async: boolean = false; Deadline: Int64 = 0);\r\n     function GetAcceptState(Deadline: PInt64 = nil): TNetTlsAcceptState;\r\n     function GetServerName(var HostName: RawUtf8): integer;\r\n     function GetCipherName: RawUtf8;\r\n@@ -3712,14 +3712,16 @@ end;\n \r\n procedure TSChannelNetTls.AfterAccept(Socket: TNetSocket;\r\n   const BoundContext: TNetTlsContext; LastError, CipherName: PRawUtf8;\r\n-  Async: boolean);\r\n+  Async: boolean; Deadline: Int64);\r\n begin\r\n   ResetState(Socket);\r\n   fAccept := true;\r\n   fTlsServerName := '';\r\n   fTlsHostIndex := 0;\r\n   fAcceptContext := BoundContext;\r\n-  fHandshakeDeadline := NetTlsAcceptDeadline(BoundContext.AcceptTimeoutMS);\r\n+  if Deadline = 0 then\r\n+    Deadline := NetTlsAcceptDeadline(BoundContext.AcceptTimeoutMS);\r\n+  fHandshakeDeadline := Deadline;\r\n   if Async then\r\n   begin\r\n     fAcceptState := tasWantRead;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 107,
+          "deletions": 6,
+          "patch": "@@ -388,7 +388,7 @@   TFakeNetTls = class(TInterfacedObject, INetTls)\n     procedure AfterBind(Socket: TNetSocket; var Context: TNetTlsContext;\r\n       const ServerAddress: RawUtf8);\r\n     procedure AfterAccept(Socket: TNetSocket; const BoundContext: TNetTlsContext;\r\n-      LastError, CipherName: PRawUtf8; Async: boolean = false);\r\n+      LastError, CipherName: PRawUtf8; Async: boolean = false; Deadline: Int64 = 0);\r\n     function GetAcceptState(Deadline: PInt64 = nil): TNetTlsAcceptState;\r\n     function GetServerName(var HostName: RawUtf8): integer;\r\n     function GetCipherName: RawUtf8;\r\n@@ -427,7 +427,7 @@ procedure TFakeNetTls.AfterBind(Socket: TNetSocket;\n \r\n procedure TFakeNetTls.AfterAccept(Socket: TNetSocket;\r\n   const BoundContext: TNetTlsContext; LastError, CipherName: PRawUtf8;\r\n-  Async: boolean);\r\n+  Async: boolean; Deadline: Int64);\r\n begin\r\n end;\r\n \r\n@@ -18395,6 +18395,8 @@ procedure TNetworkProtocols.DoVirtualHosts(Sender: TObject);\n     deadline, endtix, nowtix: Int64;\r\n     savedtimeout: cardinal;\r\n     net: TNetResult;\r\n+    firstHandle: TConnectionAsyncHandle;\r\n+    padding: integer;\r\n \r\n     function Pending(var FirstDeadline: Int64): integer;\r\n     var\r\n@@ -18417,6 +18419,8 @@ procedure TNetworkProtocols.DoVirtualHosts(Sender: TObject);\n              (d <> 0) then\r\n           begin\r\n             inc(result);\r\n+            if firstHandle = 0 then\r\n+              firstHandle := conn.Handle;\r\n             if d < FirstDeadline then\r\n               FirstDeadline := d;\r\n           end;\r\n@@ -18426,6 +18430,65 @@ procedure TNetworkProtocols.DoVirtualHosts(Sender: TObject);\n       end;\r\n     end;\r\n \r\n+    function ResumeAfterWantWrite: boolean;\r\n+    var\r\n+      conn: TAsyncConnection;\r\n+      sent: integer;\r\n+      stop: Int64;\r\n+      state: TNetTlsAcceptState;\r\n+      r: TNetResult;\r\n+      buf: array[0..8191] of byte;\r\n+    begin\r\n+      result := false;\r\n+      conn := proxy.Server.Async.ConnectionFindAndWaitLock(firstHandle, false, 500);\r\n+      if not Check(conn <> nil) then\r\n+        exit;\r\n+      try\r\n+        // Fill only the server-to-client direction. Discard these counted\r\n+        // test bytes before handing this same stream back to the TLS client.\r\n+        conn.Socket.SendBufferSize := SizeOf(buf);\r\n+        FillCharFast(buf, SizeOf(buf), 0);\r\n+        padding := 0;\r\n+        stop := mormot.core.os.GetTickCount64 + 1500;\r\n+        repeat\r\n+          sent := SizeOf(buf);\r\n+          r := conn.Socket.Send(@buf, sent);\r\n+          if r = nrOK then\r\n+            inc(padding, sent)\r\n+          else if not Check(r = nrRetry, 'fill TLS socket') then\r\n+            exit;\r\n+          if (r = nrRetry) and\r\n+             not (neWrite in conn.Socket.WaitFor(50, [neWrite])) then\r\n+            break;\r\n+          if not Check((padding < 4 shl 20) and\r\n+               (mormot.core.os.GetTickCount64 < stop), 'bounded TLS socket fill') then\r\n+            exit;\r\n+        un\n... [truncated, 4920 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Network",
+        "Core",
+        "External libs",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.fpcx64mm",
+        "mormot.lib.openssl11",
+        "mormot.net.async",
+        "mormot.net.sock",
+        "mormot.net.sock.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "0e1c054e63cdf0f21d3e17e1757017435a585c3f",
+      "short_sha": "0e1c054e",
+      "subject": "Merge pull request #931 from zen010101/core-x64mm-largecache",
+      "body": "core: new FPCMM_LARGECACHE conditional to reuse the released large blocks in fpcx64mm",
+      "author": "ab",
+      "date": "2026-12-12T13:49:04Z",
+      "url": "https://github.com/synopse/mORMot2/commit/0e1c054e63cdf0f21d3e17e1757017435a585c3f",
+      "parents": [
+        "5d6425bb2edc89437f6767b416172e1999f8db0c",
+        "262b8a615237fd8bbff25df97436a806e2a507bb"
+      ],
+      "stats": {
+        "additions": 191,
+        "deletions": 11,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.fpcx64mm.pas",
+          "status": "modified",
+          "additions": 171,
+          "deletions": 10,
+          "patch": "@@ -62,6 +62,7 @@\n // target a multi-threaded service on a modern CPU (default)\r\n // - define FPCMM_DEBUG, FPCMM_ASSUMEMULTITHREAD, FPCMM_ERMS, FPCMM_TINYPERTHREAD\r\n // and FPCMM_MEDIUMTOLARGE unless FPCMM_MEDIUMPERTHREAD is active\r\n+// - define FPCMM_LARGECACHE to reuse the released large blocks\r\n // - currently mormot2tests run with no contention when FPCMM_SERVER is set :)\r\n {$define FPCMM_SERVER}\r\n \r\n@@ -152,6 +153,15 @@\n // - would slightly increase OS memory but usually seldom happens\r\n {.$define FPCMM_MEDIUMTOLARGE}\r\n \r\n+// keep the released large blocks to reuse them with no mmap/munmap syscall\r\n+// - up to 64 blocks and 64MB are kept, each of 32MB at most, and the most\r\n+// recently released block is reused, if not bigger than twice the request\r\n+// - a growing ReallocMem() also tries those blocks before calling mremap()\r\n+// - defined for FPCMM_SERVER: ex/lang-cmp returning 8MB responses to 50\r\n+// connections on Linux went from 900 to 2100 requests per second (2300 with\r\n+// the libc MM), and its peak RSS from 430MB to 460MB (1050MB with the libc MM)\r\n+{.$define FPCMM_LARGECACHE}\r\n+\r\n // use the current thread id to identify one of 4 user-medium arenas\r\n // - warning: EXPERIMENTAL Linux and Win64 ONLY, due to aligned OS allocations\r\n // and very low-level asm tricks\r\n@@ -225,6 +235,7 @@ interface\n     {$define FPCMM_ASSUMEMULTITHREAD}\r\n     {$define FPCMM_ERMS}\r\n     {$define FPCMM_TINYPERTHREAD} // thread affinity matters with a few threads\r\n+    {$define FPCMM_LARGECACHE}    // munmap + mmap + page faults do not scale\r\n     {$ifndef FPCMM_MEDIUMPERTHREAD}\r\n       {$define FPCMM_MEDIUMTOLARGE} // mmap is better than sleeping\r\n     {$endif FPCMM_MEDIUMPERTHREAD}\r\n@@ -288,6 +299,11 @@   TMMStatus = record\n     // - see also GetSmallBlockContention() for more detailed information\r\n     // - by design, our FreeMem() can't block thanks to its lock-less free list\r\n     SmallGetmemSleepCount: PtrUInt;\r\n+    {$ifdef FPCMM_LARGECACHE}\r\n+    /// how many bytes of released large blocks are kept to be reused\r\n+    // - those blocks are still mapped, so are part of Large.CurrentBytes\r\n+    LargeCacheBytes: PtrUInt;\r\n+    {$endif FPCMM_LARGECACHE}\r\n   end;\r\n   PMMStatus = ^TMMStatus;\r\n \r\n@@ -431,6 +447,7 @@ function GetHeapStatus(const context: ShortString; smallblockstatuscount,\n     {$ifdef FPCMM_TINYPERTHREAD}     + ' tinpt'       {$endif}\r\n     {$ifdef FPCMM_MEDIUMPERTHREAD}   + ' medpt'       {$endif}\r\n     {$ifdef FPCMM_MEDIUMTOLARGE}     + ' medlrg'      {$endif}\r\n+    {$ifdef FPCMM_LARGECACHE}        + ' lrgcache'    {$endif}\r\n     {$ifdef FPCMM_ERMS}              + ' erms'        {$endif}\r\n     {$ifdef FPCMM_DEBUG}             + ' debug'       {$endif}\r\n     {$ifdef FPCMM_REPORTMEMORYLEAKS} + ' repmemleak'  {$endif};\r\n@@ -456,7 +473,8 @@ implementation\n   - MEDIUM <= 256 KB\r\n     Separated pool(s) of bitmap-marked chunks, fed from 1.25MB of OS chunks\r\n   - LARGE  > 256 KB\r\n-    Directly fed from OS mmap/virtualalloc with mremap when growing\r\n+    Directly fed from OS mmap/virtualalloc with mremap when growing, or\r\n+    from the last released blocks if FPCMM_LARGECACHE is defined\r\n \r\n   The original FastMM4 was enhanced as such, especially in FPCMM_SERVER mode:\r\n   - FPC compatibility, even on POSIX/Linux, also for FPC specific API behavior;\r\n@@ -1204,7 +1222,8 @@   TMediumFreeBlock = record\n   TLargeBlockHeader = record\r\n     PreviousLargeBlockHeader: PLargeBlockHeader;\r\n     NextLargeBlockHeader: PLargeBlockHeader;\r\n-    Reserved: PtrUInt;\r\n+    // <> 0 once reused by FPCMM_LARGECACHE, i.e. no longer zeroed by the OS\r\n+    Reused: PtrUInt;\r\n     BlockSizeAndFlags: PtrUInt;\r\n   end;\r\n \r\n@@ -1219,6 +1238,11 @@   TLargeBlockHeader = record\n   LargeBlockGranularity2Size = 2 shl 21;  // for size >= 4MB\r\n   // on Linux, mremap() on PMD_SIZE=2MB aligned data can make a huge speedup\r\n   {$endif FPCMM_LARGEBIGALIGN}\r\n+  {$ifdef FPCMM_LARGECACHE}\r\n+  LargeCacheMaxCount         = 64;        // released large blocks to keep\r\n+  La\n... [truncated, 8185 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 20,
+          "deletions": 1,
+          "patch": "@@ -396,7 +396,9 @@ procedure TTestCoreBase._fpcx64mm;\n     6291416, 6291417, 6291418);\r\n var\r\n   i: PtrInt;\r\n-  p: pointer;\r\n+  n: PtrUInt;\r\n+  crc: cardinal;\r\n+  p, q: pointer;\r\n begin\r\n   for i := 0 to high(Sizes) do\r\n   begin\r\n@@ -407,6 +409,23 @@ procedure TTestCoreBase._fpcx64mm;\n       FreeMem(p);\r\n     end;\r\n   end;\r\n+  // FPCMM_LARGECACHE: a reused large block was not zeroed by the OS\r\n+  p := GetMem(1 shl 20);\r\n+  FillCharFast(p^, 1 shl 20, $a5);\r\n+  FreeMem(p);\r\n+  p := AllocMem(1 shl 20);\r\n+  Check(IsZero(p, 1 shl 20), 'AllocMem');\r\n+  // and growing into a reused block should keep the whole content\r\n+  n := MemSize(p);\r\n+  FillIncreasing(p, 1, n shr 2);\r\n+  crc := crc32c(0, p, n);\r\n+  q := GetMem(n + n shr 1);\r\n+  FillCharFast(q^, n + n shr 1, $5a);\r\n+  FreeMem(q);\r\n+  ReallocMem(p, n + n shr 1);\r\n+  Check(MemSize(p) >= n + n shr 1, 'ReallocMem');\r\n+  CheckEqual(crc32c(0, p, n), crc, 'ReallocMem');\r\n+  FreeMem(p);\r\n end;\r\n \r\n {$endif FPC_X64MM}\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.fpcx64mm"
+      ],
+      "pr": 931,
+      "is_merge": true
+    },
+    {
+      "sha": "5d6425bb2edc89437f6767b416172e1999f8db0c",
+      "short_sha": "5d6425bb",
+      "subject": "net: finalized non-blocking TLS handshake on all platforms",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T13:36:24Z",
+      "url": "https://github.com/synopse/mORMot2/commit/5d6425bb2edc89437f6767b416172e1999f8db0c",
+      "parents": [
+        "e0596facc888e8c750fe4a1607a01d809e0336a0"
+      ],
+      "stats": {
+        "additions": 237,
+        "deletions": 65,
+        "files": 7
+      },
+      "files": [
+        {
+          "path": "ex/http-server-wapt/README.md",
+          "status": "modified",
+          "additions": 11,
+          "deletions": 4,
+          "patch": "@@ -143,7 +143,14 @@ Also combine `--schannel` with `--acme` or `--acme-pending`, and run\n `test_acme_first_issuance.py ./waptserver.exe --schannel` to exercise native\n PEM issuance. The first-issuance test uses a loopback CA and checks HTTPS before and\n after certificate activation. The native `NetworkProtocols.VirtualHosts`\n-test covers credential replacement and kept-alive requests. The regular\n-virtual-host runs also check the early `401`, `404`, and `421` access-log\n-records, reuse of a connection after an authentication challenge, safe\n-debug output, and CSV/JSON telemetry files.\n+test covers credential replacement, kept-alive requests and expiration of an\n+unfinished TLS handshake with a short per-listener timeout. Every wire run\n+also suspends four genuine, fragmented TLS handshakes between flights on a\n+four-thread listener, then checks an existing HTTPS connection, 32 new clients\n+without retry, and successful handshake resumption before the normal timeout.\n+Run the same suite on Linux (epoll), macOS/BSD (poll), and Windows (IOCP); on\n+Windows also rebuild with `NO_ASYNC_WINIOCP` defined to exercise select, with\n+both the default TLS provider and `--schannel`. The regular virtual-host runs\n+also check the early `401`, `404`, and `421` access-log records, reuse of a\n+connection after an authentication challenge, safe debug output, and CSV/JSON\n+telemetry files.",
+          "patch_truncated": false
+        },
+        {
+          "path": "ex/http-server-wapt/test_virtual_hosts.py",
+          "status": "modified",
+          "additions": 56,
+          "deletions": 2,
+          "patch": "@@ -5,6 +5,8 @@\n \"\"\"\n import argparse\n import base64\n+from concurrent.futures import ThreadPoolExecutor\n+from contextlib import ExitStack\n import http.client\n import json\n import os\n@@ -122,15 +124,29 @@ def fragment_client_hello(data):\n \n class FragmentedTls:\n     \"\"\"Use a real TLS client, altering only the record layer of its ClientHello.\"\"\"\n-    def __init__(self, sock, context, name):\n+    def __init__(self, sock, context, name, pause=False):\n         self.sock = sock\n         self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()\n         self.tls = context.wrap_bio(self.incoming, self.outgoing, server_hostname=name)\n         self.first = True\n         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)\n-        self.call(self.tls.do_handshake)\n+        if pause:\n+            # Send the real fragmented ClientHello, then let the server produce\n+            # its next flight. Do not feed even one byte back into the TLS engine.\n+            try:\n+                self.tls.do_handshake()\n+            except ssl.SSLWantReadError:\n+                self.flush()\n+            else:\n+                raise AssertionError(\"unexpected completed first TLS flight\")\n+            assert self.sock.recv(1, socket.MSG_PEEK) == b\"\\x16\", \"missing ServerHello\"\n+        else:\n+            self.resume()\n         assert not self.first, \"ClientHello was not fragmented\"\n \n+    def resume(self):\n+        self.call(self.tls.do_handshake)\n+\n     def flush(self):\n         while self.outgoing.pending:\n             data = self.outgoing.read()\n@@ -172,6 +188,43 @@ def check_request(self, host, status):\n         assert int(reply.split(b\" \")[1]) == status, reply\n \n \n+def check_async_accept(address, trust, certs, connect):\n+    \"\"\"A stalled TLS flight must not consume any of the four server threads.\"\"\"\n+    repo = NAMES[1]  # no client certificate needed, including ACME-pending runs\n+\n+    def healthy():\n+        # Exactly one TCP/TLS/HTTP attempt. No retries on a rejected handshake.\n+        with connect(repo) as tls:\n+            assert tls.getpeercert(binary_form=True) == certs[repo]\n+            request(tls, repo, 404)\n+\n+    with ExitStack() as stack:\n+        live = stack.enter_context(connect(repo))\n+        request(live, repo, 404)\n+        started = time.monotonic()\n+        paused = []\n+        for _ in range(4):\n+            sock = stack.enter_context(socket.create_connection(address, timeout=5))\n+            paused.append(FragmentedTls(sock, trust, repo, pause=True))\n+        # Four server flights were observed, but none of these clients has sent\n+        # its next flight. Exercise an existing connection and 32 fresh clients\n+        # concurrently, before even the first 5-second deadline can expire.\n+        with ThreadPoolExecutor(max_workers=32) as pool:\n+            pending = [pool.submit(healthy) for _ in range(32)]\n+            request(live, repo, 404)\n+            for future in pending:\n+                future.result()\n+        assert time.monotonic() - started < 5, \"HTTPS waited for TLS accept timeout\"\n+        paused[0].resume()\n+        assert paused[0].tls.getpeercert(binary_form=True) == certs[repo]\n+        paused[0].check_request(repo, 404)\n+        assert time.monotonic() - started < 5, \"resumed handshake too late\"\n+        # The Pascal VirtualHosts regression tests the actual timer using a\n+        # short per-listener deadline; do not add a five-second sleep here.\n+        # Close the remaining partially negotiated sockets and verify recovery.\n+    healthy()\n+\n+\n def enable_acme(root, config, http_port, pending=False):\n     settings = json.loads(config.read_text())\n     store = root / \"acme\"\n@@ -405,6 +458,7 @@ def rejected(name, ctx):\n                     tls = FragmentedTls(sock, trust, name)\n                     assert tls.tls.getpeercert(binary_form=True) == certs[name]\n                     tls.check_request(name, status)\n+            check_async_accept(address, trust, certs, connect)\n         finally:\n   \n... [truncated, 43 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18694\n+18695",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18694'\r\n+'2.4.18695'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 32,
+          "deletions": 15,
+          "patch": "@@ -2521,8 +2521,8 @@ function TPollAsyncSockets.SetTlsInterest(connection: TPollAsyncConnection;\n     result := true;\r\n   end;\r\n   {$else}\r\n-  // the epoll reader is level-triggered: a stale notification or failed\r\n-  // TryLock cannot consume the next readiness notification\r\n+  // epoll, poll and select are level-triggered: a stale notification or\r\n+  // failed TryLock cannot consume the next readiness notification\r\n   if connection.HasFlag(fSubRead) then\r\n     result := fRead.UpdateInterest(connection.fSocket, events,\r\n       TPollSocketTag(connection))\r\n@@ -2771,7 +2771,7 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n         end;\r\n         tlsCompleted := false;\r\n         {$ifndef USE_WINIOCP}\r\n-        tlsState := tasReady; // may be used to restore epoll read interest\r\n+        tlsState := tasReady; // may be used to restore continuous read interest\r\n         {$endif USE_WINIOCP}\r\n         if connection.HasFlagFast(fTlsPending) then\r\n         begin\r\n@@ -2831,19 +2831,30 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n             case tlsNext of\r\n               tasWantRead, tasWantWrite:\r\n                 begin\r\n-                  if tlsNext = tasWantRead then\r\n-                    tlsEvents := [pseRead]\r\n-                  else\r\n-                    tlsEvents := [pseWrite];\r\n-                  if not SetTlsInterest(connection, tlsEvents) then\r\n-                    CloseConnection(connection, 'TLS accept subscribe');\r\n+                  // continuous polls need an update only on a direction change\r\n+                  // or the first registration; IOCP must rearm every read\r\n+                  {$ifndef USE_WINIOCP}\r\n+                  if (tlsNext <> tlsState) or\r\n+                     not connection.HasFlag(fSubRead) then\r\n+                  {$endif USE_WINIOCP}\r\n+                  begin\r\n+                    if tlsNext = tasWantRead then\r\n+                      tlsEvents := [pseRead]\r\n+                    else\r\n+                      tlsEvents := [pseWrite];\r\n+                    if not SetTlsInterest(connection, tlsEvents) then\r\n+                    begin\r\n+                      CloseConnection(connection, 'TLS accept subscribe');\r\n+                      exit;\r\n+                    end;\r\n+                  end;\r\n                   connection.UnLock(false);\r\n                   exit; // no HTTP parsing and no wait: return to the pool\r\n                 end;\r\n               tasReady:\r\n                 begin\r\n                   {$ifndef USE_WINIOCP}\r\n-                  // restore normal continuous reader interest on epoll\r\n+                  // restore normal continuous reader interest\r\n                   if (tlsState = tasWantWrite) and\r\n                      not SetTlsInterest(connection, [pseRead]) then\r\n                   begin\r\n@@ -4210,7 +4221,7 @@ procedure TAsyncConnectionsThread.DoExecute;\n   bytes: cardinal;\r\n   wakeup: boolean;\r\n   {$else}\r\n-  new, ms: integer;\r\n+  new, ms, waitms: integer;\r\n   resumed: boolean;\r\n   read: TPollReadSockets; // cleaner code\r\n   {$endif USE_WINIOCP}\r\n@@ -4292,24 +4303,30 @@ procedure TAsyncConnectionsThread.DoExecute;\n       read := fOwner.fSockets.fRead;\r\n       if read = nil then\r\n         break;\r\n+      waitms := ms;\r\n       if fProcess in [atpReadSingle, atpReadPoll] then\r\n+      begin\r\n         fOwner.CheckTlsTimeouts;\r\n+        // do not defer short configured TLS deadlines behind a long idle poll\r\n+        if fOwner.fSockets.fTlsPendingCount <> 0 then\r\n+          waitms := MinPtrInt(ms, 100);\r\n+      end;\r\n       case fProcess of\r\n         atpReadSingle:\r\n           // a single thread to rule them all: polling, reading and processing\r\n           begin\r\n             if fOwner.ProcessHttpResume(self) then\r\n               resumed := read.GetOne(0, fProcessName, notif)\r\n             else\r\n-              resumed := read.GetOne(ms, fProcessName, notif);\r\n+              resumed := read.GetOne(waitms, fProcessName, notif);\r\n             if resumed then\r\n\n... [truncated, 1351 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 38,
+          "deletions": 19,
+          "patch": "@@ -1559,11 +1559,13 @@   TPollAbstract = class\n   // - psmReadOnce adds a dormant read-only registration\r\n   // - psmReadRearm grants one read on an existing dormant registration\r\n   // - psmReadPause disables read interest on an existing registration\r\n+  // - psmUpdateInterest changes an existing continuous registration's mask\r\n   TPollSocketsSubscribeMode = (\r\n     psmContinuous,\r\n     psmReadOnce,\r\n     psmReadRearm,\r\n-    psmReadPause);\r\n+    psmReadPause,\r\n+    psmUpdateInterest);\r\n \r\n   /// abstract parent class for efficient socket polling\r\n   // - on Linux, FollowEpoll=true uses the epoll API in level-triggered (LT) mode\r\n@@ -1588,6 +1590,9 @@   TPollSocketAbstract = class(TPollAbstract)\n     // - same threading rules as Subscribe() for each polling backend\r\n     function ArmRead(socket: TNetSocket; tag: TPollSocketTag;\r\n       mode: TPollSocketsSubscribeMode): boolean; virtual;\r\n+    // replace a continuous registration's mask in the poll owner\r\n+    function UpdateInterest(socket: TNetSocket; events: TPollSocketEvents;\r\n+      tag: TPollSocketTag): boolean; virtual;\r\n     function WakeUp: boolean; virtual;\r\n   public\r\n     /// initialize the polling\r\n@@ -1713,9 +1718,11 @@   TPollSockets = class(TPollAbstract)\n     // will take place during the next PollForPendingEvents() call\r\n     function Subscribe(socket: TNetSocket; events: TPollSocketEvents;\r\n       tag: TPollSocketTag): boolean; override;\r\n-    /// replace the event mask of an existing continuous epoll registration\r\n+    /// replace the read/write mask of an existing continuous registration\r\n     // - never removes the registration or closes the socket\r\n-    // - returns false on non-epoll backends; serialize with Unsubscribe()\r\n+    // - on poll/select, success means queued, as with Subscribe()\r\n+    // - serialize with Unsubscribe(); an old level-triggered notification may\r\n+    // still be pending, so callers should check the current desired direction\r\n     function UpdateInterest(socket: TNetSocket; events: TPollSocketEvents;\r\n       tag: TPollSocketTag): boolean;\r\n     /// stop status modifications tracking on one specified TSocket and tag\r\n@@ -5554,6 +5561,12 @@ function TPollSocketAbstract.ArmRead(socket: TNetSocket; tag: TPollSocketTag;\n   result := false; // optional capability for external polling descendants\r\n end;\r\n \r\n+function TPollSocketAbstract.UpdateInterest(socket: TNetSocket;\r\n+  events: TPollSocketEvents; tag: TPollSocketTag): boolean;\r\n+begin\r\n+  re\n... [truncated, 3850 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.sock.posix.inc",
+          "status": "modified",
+          "additions": 33,
+          "deletions": 0,
+          "patch": "\n... [truncated, 2213 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.sock.windows.inc",
+          "status": "modified",
+          "additions": 23,
+          "deletions": 0,
+          "patch": "\n... [truncated, 1330 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 42,
+          "deletions": 23,
+          "patch": "\n... [truncated, 7587 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Samples",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.sock",
+        "mormot.net.sock.posix",
+        "mormot.net.sock.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "e0596facc888e8c750fe4a1607a01d809e0336a0",
+      "short_sha": "e0596fac",
+      "subject": "test: reduce the TLS handshake timeout",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T13:17:11Z",
+      "url": "https://github.com/synopse/mORMot2/commit/e0596facc888e8c750fe4a1607a01d809e0336a0",
+      "parents": [
+        "5b268825c14744992264d2e23534cf9fc05d5e2d"
+      ],
+      "stats": {
+        "additions": 38,
+        "deletions": 13,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/lib/mormot.lib.openssl11.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 2,
+          "patch": "@@ -12711,7 +12711,7 @@ procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n     begin\n       // CheckIO will drive SSL_accept before consuming any application bytes.\n       SSL_set_accept_state(fSsl);\n-      fAcceptDeadline := GetTickCount64 + 5000;\n+      fAcceptDeadline := NetTlsAcceptDeadline(BoundContext.AcceptTimeoutMS);\n       fAcceptState := tasWantRead;\n       exit;\n     end;\n@@ -12986,7 +12986,7 @@ procedure TOpenSslNetTls.CheckProc(proc: TOpenSSLProc; const ctx: ShortString);\n   if fClientSide then\n     endtix := 0\n   else\n-    endtix := GetTickCount64 + 5000; // entire server handshake\n+    endtix := NetTlsAcceptDeadline(fAcceptContext.AcceptTimeoutMS);\n   repeat\n     if (endtix <> 0) and\n        (GetTickCount64 >= endtix) then",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18693\n+18694",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18693'\r\n+'2.4.18694'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 14,
+          "deletions": 0,
+          "patch": "@@ -1203,6 +1203,10 @@   TNetTlsContext = record\n     // - e.g. 'smtp.example.com,example.com'\r\n     // - not used on SChannel\r\n     HostNamesCsv: RawUtf8;\r\n+    /// input: initial server-side TLS handshake timeout in milliseconds\r\n+    // - 0 = default 5000 ms; applies to the listener before SNI selection\r\n+    // - set before accepting connections; existing deadlines are not changed\r\n+    AcceptTimeoutMS: cardinal;\r\n     /// output: the cipher description, as used for the current connection\r\n     // - text format depends on the used TLS library e.g. on OpenSSL may be e.g.\r\n     // 'ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2 Kx=ECDH Au=RSA Enc=AESGCM(128) Mac=AEAD'\r\n@@ -1386,6 +1390,9 @@ procedure InitNetTlsContext(var TLS: TNetTlsContext; Server: boolean;\n /// purge all output fields for a TNetTlsContext instance for proper reuse\r\n procedure ResetNetTlsContext(var TLS: TNetTlsContext);\r\n \r\n+/// compute the absolute monotonic deadline for an initial server handshake\r\n+function NetTlsAcceptDeadline(TimeoutMS: cardinal): Int64;\r\n+\r\n /// setup and return a PNetTlsContext parameter from the specified parameters\r\n function GetTlsContext(TlsEnabled, IgnoreTlsCertError: boolean;\r\n   var Context: TNetTlsContext; Forced: PNetTlsContext = nil): PNetTlsContext;\r\n@@ -5300,6 +5307,13 @@ procedure ResetNetTlsContext(var TLS: TNetTlsContext);\n   FastAssignNew(TLS.LastError);\r\n end;\r\n \r\n+function NetTlsAcceptDeadline(TimeoutMS: cardinal): Int64;\r\n+begin\r\n+  if TimeoutMS = 0 then\r\n+    TimeoutMS := 5000;\r\n+  result := mormot.core.os.GetTickCount64 + TimeoutMS;\r\n+end;\r\n+\r\n function GetTlsContext(TlsEnabled, IgnoreTlsCertError: boolean;\r\n   var Context: TNetTlsContext; Forced: PNetTlsContext): PNetTlsContext;\r\n begin\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.windows.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -3696,7 +3696,7 @@ begin\n   fTlsServerName := '';\r\n   fTlsHostIndex := 0;\r\n   fAcceptContext := BoundContext;\r\n-  fHandshakeDeadline := GetTickCount64 + 5000;\r\n+  fHandshakeDeadline := NetTlsAcceptDeadline(BoundContext.AcceptTimeoutMS);\r\n   if Async then\r\n   begin\r\n     fAcceptState := tasWantRead;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 19,
+          "deletions": 8,
+          "patch": "@@ -18366,6 +18366,7 @@ procedure TNetworkProtocols._VirtualHosts;\n     c: TVirtualHostTestSocket;\r\n     i, n, res: integer;\r\n     deadline, endtix, nowtix: Int64;\r\n+    savedtimeout: cardinal;\r\n     net: TNetResult;\r\n \r\n     function Pending(var FirstDeadline: Int64): integer;\r\n@@ -18505,18 +18506,28 @@ procedure TNetworkProtocols._VirtualHosts;\n         inc(n, res);\r\n       until n = length(reply);\r\n       CheckEqual(reply, 'HTTP/1.1 403', 'resumed SNI routing');\r\n-      // No more bytes are sent to the other clients. The timer, not another\r\n-      // socket notification, must close them without sending TLS application data.\r\n-      endtix := deadline + 2500;\r\n+      // Keep the normal deadline for the concurrency/resumption checks above.\r\n       for i := 1 to high(stalled) do\r\n       begin\r\n+        stalled[i].Close;\r\n+        stalled[i] := nil;\r\n+      end;\r\n+      // A separate stalled connection uses a short deadline on this listener\r\n+      // only. No more bytes are sent: the normal idle sweep must close it.\r\n+      savedtimeout := proxy.Server.Async.Server.TLS.AcceptTimeoutMS;\r\n+      proxy.Server.Async.Server.TLS.AcceptTimeoutMS := 100;\r\n+      try\r\n         nowtix := mormot.core.os.GetTickCount64;\r\n-        n := 0;\r\n-        if nowtix < endtix then\r\n-          n := integer(endtix - nowtix);\r\n-        net := stalled[i].RecvWait(n, reply);\r\n+        if not Check(NewTcpClientSocket('127.0.0.1', port, 5000,\r\n+                 stalled[1]) = nrOK) or\r\n+           not Check(stalled[1].SendAll(pointer(hello), 5) = nrOK) then\r\n+          exit;\r\n+        net := stalled[1].RecvWait(2500, reply); // allow for poll/sweep latency\r\n         CheckUtf8(net in [nrClosed, nrFatalError], 'stalled TLS timeout: %', [_NR[net]]);\r\n-        Check(mormot.core.os.GetTickCount64 >= deadline, 'TLS not closed before its deadline');\r\n+        Check(mormot.core.os.GetTickCount64 >= nowtix + 100,\r\n+          'TLS not closed before its deadline');\r\n+      finally\r\n+        proxy.Server.Async.Server.TLS.AcceptTimeoutMS := savedtimeout;\r\n       end;\r\n     finally\r\n       if rbio <> nil then\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "tests",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests",
+        "External libs",
+        "Network"
+      ],
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.sock",
+        "mormot.net.sock.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "5b268825c14744992264d2e23534cf9fc05d5e2d",
+      "short_sha": "5b268825",
+      "subject": "net: fixed TLS async handshake over SChannel",
+      "body": "- include new regression tests",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T13:02:37Z",
+      "url": "https://github.com/synopse/mORMot2/commit/5b268825c14744992264d2e23534cf9fc05d5e2d",
+      "parents": [
+        "92e6a3fdcc6a5e0b797d7d7445b6abe8c5ef3a11"
+      ],
+      "stats": {
+        "additions": 265,
+        "deletions": 58,
+        "files": 6
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.posix.inc",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 2,
+          "patch": "@@ -1895,8 +1895,8 @@ function FileIsWritable(const FileName: TFileName): boolean;\n begin\r\n   result := (FileName <> '') and\r\n             (PosixAccess(FileName, W_OK) = 0);\r\n-  { access() does not answer the \"can I read/write/execute this file?\" question.\r\n-    It answers a slightly different question: \"(assuming I'm a setuid binary)\r\n+  { access() does not answer the \"can I read/write/execute this file?\" question\r\n+    - it answers a slightly different question: \"(assuming I'm a setuid binary)\r\n     can the user who invoked me read/write/execute this file?\" (man access) }\r\n end;\r\n \r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18692\n+18693",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18692'\r\n+'2.4.18693'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.acme.pas",
+          "status": "modified",
+          "additions": 8,
+          "deletions": 8,
+          "patch": "@@ -124,8 +124,8 @@   TAcmeChallenge = record\n   // - is called once before the challenge process with non void Key\r\n   // - is called once after the challenge process with Key = '', so that\r\n   // you can remove the challenge content (e.g. files) from your web server\r\n-  // - should publish the Key content into the expected HTTP server URI, i.e.\r\n-  // http://<Domain>/.well-known/acme-challenge/<Token>\r\n+  // - should publish the Key content into the expected HTTP server URI,\r\n+  // i.e. http://<Domain>/.well-known/acme-challenge/<Token>\r\n   TOnAcmeChallenge = procedure(Sender: TObject;\r\n     const Domain, Key, Token: RawUtf8) of object;\r\n \r\n@@ -450,8 +450,8 @@   TAcmeLetsEncryptServer = class(TAcmeLetsEncrypt)\n     // - by default, the port 80 HTTP server will consume a single thread, but\r\n     // you can set e.g. aHttpServerThreadCount = 2 on a production server\r\n     // - aPort can be set to something else than 80, e.g. behind a reverse proxy\r\n-    // - will raise an exception if port 80 is not available for binding (e.g.\r\n-    // if the user is not root on Linux/POSIX)\r\n+    // - will raise an exception if port 80 is not available for binding\r\n+    // (e.g. if the user is not root on Linux/POSIX)\r\n     constructor Create(aLog: TSynLogClass; const aKeyStoreFolder: TFileName;\r\n       const aDirectoryUrl, aAlgo: RawUtf8; const aPrivateKeyPassword: SpiUtf8;\r\n       aHttpsServer: THttpServerGeneric = nil;\r\n@@ -1404,8 +1404,8 @@ procedure TAcmeLetsEncryptClient.InstallCertificate(const TempCert, TempKey: TFi\n   for i := 0 to high(fSubject) do\r\n     if FindPropName(pointer(names), fSubject[i], length(names)) < 0 then\r\n       EAcmeLetsEncrypt.RaiseUtf8('ACME certificate is missing subject %', [fSubject[i]]);\r\n-  // Prepare the REAL credential (including the proxy's client CA and mTLS\r\n-  // policy) using temporary files. Do not construct a second TLS context.\r\n+  // prepare the REAL credential (including the proxy's client CA and mTLS\r\n+  // policy) using temporary files. Do not construct a second TLS context\r\n   if Assigned(fOwner.fOnPrepareCredential) then\r\n     fOwner.fOnPrepareCredential(self, TempCert, TempKey, credential)\r\n   else\r\n@@ -2151,8 +2151,8 @@ procedure TAcmeHttpProxyServer.LoadHostCertificate(HostIndex: integer);\n        (host.PrivateKeyFile <> '') and\r\n        (not FileExists(host.CertificateFile) or not FileExists(host.PrivateKeyFile)) then\r\n     begin\r\n-      // Check the configured mTLS mode now. The TLS provider loads the CA when\r\n-      // the full credential is built. AfterServerStarted checks the ACME mapping.\r\n+      // check the configured mTLS mode now. The TLS provider loads the CA when\r\n+      // the full credential is built. AfterServerStarted checks the ACME mapping\r\n       host.SetupTls(tls);\r\n       if (host.CACertificatesFile <> '') and\r\n          not FileExists(host.CACertificatesFile) then\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 31,
+          "deletions": 22,
+          "patch": "@@ -1978,7 +1978,7 @@ function TPollAsyncConnection.WaitLock(writer: boolean; timeoutMS: cardinal): bo\n   ms := 0;\r\n   repeat\r\n     SleepHiRes(ms);\r\n-    ms := ms xor 1; // 0,1,0,1,0,1...\r\n+    ms := ms xor 1; // 0,1,0,1,0,1,0,1,\r\n     if IsClosed  then\r\n       break; // no socket to lock any more\r\n     result := TryLock(writer);\r\n@@ -2185,7 +2185,7 @@ function TPollAsyncSockets.Stop(connection: TPollAsyncConnection;\n     begin\r\n       // notify ProcessRead/ProcessWrite to abort\r\n       connection.fSocket := nil;\r\n-      // A partially negotiated TLS context must never send close_notify.\r\n+      // a partially negotiated TLS context must never send close_notify\r\n       tlsPending := connection.ClearFlag(fTlsPending);\r\n       if tlsPending then\r\n         LockedDec32(@fTlsPendingCount);\r\n@@ -2509,20 +2509,20 @@ function TPollAsyncSockets.SetTlsInterest(connection: TPollAsyncConnection;\n   if connection.fIocpSub = nil then\r\n     exit;\r\n   if events = [pseRead] then\r\n-    // The previous zero-byte receive was consumed by the current worker.\r\n+    // the previous zero-byte receive was consumed by the current worker\r\n     result := SetReadInterest('tls read', connection, psmReadRearm)\r\n   else if events = [pseWrite] then\r\n   begin\r\n-    // A zero-byte WSASend may complete even when send() would block.\r\n-    // Leave the socket dormant until the accept owner's zero-time probe\r\n-    // sees writability, then post a custom event to the reader pool.\r\n+    // a zero-byte WSASend may complete even when send() would block:\r\n+    // leave the socket dormant until the accept owner's zero-time probe\r\n+    // sees writability, then post a custom event to the reader pool\r\n     if not connection.SetFlag(fTlsWriteWait) then\r\n       InterlockedIncrement(fTlsWriteCount);\r\n     result := true;\r\n   end;\r\n   {$else}\r\n-  // The epoll reader is level-triggered: a stale notification or failed\r\n-  // TryLock cannot consume the next readiness notification.\r\n+  // the epoll reader is level-triggered: a stale notification or failed\r\n+  // TryLock cannot consume the next readiness notification\r\n   if connection.HasFlag(fSubRead) then\r\n     result := fRead.UpdateInterest(connection.fSocket, events,\r\n       TPollSocketTag(connection))\r\n@@ -2679,7 +2679,8 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n      connection.IsClosed then\r\n     exit;\r\n   {$ifdef USE_WINIOCP}\r\n-  if (IocpSub <> nil) and (connection.fIocpSub <> IocpSub) then\r\n+  if (IocpSub <> nil) and\r\n+     (connection.fIocpSub <> IocpSub) then\r\n     exit; // stale callback from an already retired subscription\r\n   {$endif USE_WINIOCP}\r\n   if connection.HasFlagFast(fRelayActive) and\r\n@@ -2722,7 +2723,8 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n       begin\r\n         {$ifdef USE_WINIOCP}\r\n         if connection.IsClosed or\r\n-           ((IocpSub <> nil) and (connection.fIocpSub <> IocpSub)) then\r\n+           ((IocpSub <> nil) and\r\n+            (connection.fIocpSub <> IocpSub)) then\r\n         begin\r\n           connection.UnLock(false);\r\n           exit;\r\n@@ -2743,7 +2745,7 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n           connection.UnLock(false);\r\n           exit;\r\n         end;\r\n-        // A stale TLS write notification must not run normal HTTP reads.\r\n+        // a stale TLS write notification must not run normal HTTP reads\r\n         if not (pseRead in pse) and\r\n            not connection.HasFlagFast(fTlsPending) then\r\n         begin\r\n@@ -2768,7 +2770,9 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n             retryms := 50;\r\n         end;\r\n         tlsCompleted := false;\r\n-        tlsState := tasReady;\r\n+        {$ifndef USE_WINIOCP}\r\n+        tlsState := tasReady; // may be used to restore epoll read interest\r\n+        {$endif USE_WINIOCP}\r\n         if connection.HasFlagFast(fTlsPending) then\r\n         begin\r\n           retryms := 0; // never wait in a worker for a pending TLS handshake\r\n@@ -2958,10 +2962,12 @@ function TPoll\n... [truncated, 3407 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.server.pas",
+          "status": "modified",
+          "additions": 14,
+          "deletions": 14,
+          "patch": "@@ -283,8 +283,8 @@   TUriRouter = class(TObjectRWLightLock)\n     /// assign the published methods of a class instance to their URI via RTTI\r\n     // - the signature of each method should match TOnHttpServerRequest\r\n     // - the method name is used for the URI, e.g. Instance.user as '/user',\r\n-    // with exact case matching, and replacing _ in the method name by '-', e.g.\r\n-    // Instance.cached_query as '/cached-query'\r\n+    // with exact case matching, and replacing _ in the method name by '-',\r\n+    // e.g. Instance.cached_query as '/cached-query'\r\n     procedure RunMethods(RouterMethods: TUriRouterMethods; Instance: TObject;\r\n       const Prefix: RawUtf8 = '/');\r\n \r\n@@ -505,8 +505,8 @@   THttpServerRequestClass = class of THttpServerRequest;\n \r\n   /// available HTTP server options\r\n   // - some THttpServerGeneric classes may have only partial support of them\r\n-  // - hsoHeadersUnfiltered will store all headers, not only relevant (i.e.\r\n-  // include raw Content-Length, Content-Type and Content-Encoding entries)\r\n+  // - hsoHeadersUnfiltered will store all headers, not only relevant\r\n+  // (i.e. include raw Content-Length, Content-Type and Content-Encoding entries)\r\n   // - hsoHeadersInterning triggers TRawUtf8Interning to reduce memory usage\r\n   // - hsoHeadersSanitize will search and reject any #0 in headers lines\r\n   // - hsoNoStats will disable low-level statistic counters\r\n@@ -703,8 +703,8 @@   THttpServerGeneric = class(TLoggedThread)\n     // - warning: this void implementation will raise an EHttpServer exception -\r\n     // inherited classes should override it, e.g. as in TWebSocketServerRest\r\n     function Callback(Ctxt: THttpServerRequest; aNonBlocking: boolean): cardinal; virtual;\r\n-    /// send an asynchronous response to the client, when a slow process (e.g.\r\n-    // DB request) has been executed\r\n+    /// send an asynchronous response to the client, when a slow process\r\n+    // (e.g. DB request) has been executed\r\n     // - warning: this void implementation will raise an EHttpServer exception -\r\n     // inherited classes should override it, e.g. as in THttpAsyncServer\r\n     // - CustomHeaders could supply some CRLF separated response headers\r\n@@ -790,7 +790,7 @@   THttpServerGeneric = class(TLoggedThread)\n     property OnPrepareResponseHeaders: TOnHttpPrepareResponseHeaders\r\n       read fOnPrepareResponseHeaders write fOnPrepareResponseHeaders;\r\n     /// event handler called after response is sent back to client\r\n-    // - main purpose is to apply post-response analysis, logging, etc...\r\n+    // - main purpose is to apply post-response analysis, logging, etc\r\n     // - warning: this handler must be thread-safe (could be called from several\r\n     // threads), and IS called after Route() callbacks execution\r\n     property OnAfterResponse: TOnHttpServerAfterResponse\r\n@@ -832,8 +832,8 @@   THttpServerGeneric = class(TLoggedThread)\n     // C:\\Windows\\System32\\LogFiles\\HTTPERR\\httperr*.log) - may appear with\r\n     // thousands of concurrent clients accessing at once the same server -\r\n     // see @http://msdn.microsoft.com/en-us/library/windows/desktop/aa364501\r\n-    // - you can use this property with a reverse-proxy as load balancer, e.g.\r\n-    // with nginx configured as such:\r\n+    // - you can use this property with a reverse-proxy as load balancer,\r\n+    // e.g. with nginx configured as such:\r\n     // $ location / {\r\n     // $       proxy_pass              http://balancing_upstream;\r\n     // $       proxy_next_upstream     error timeout invalid_header http_500 http_503;\r\n@@ -1049,8 +1049,8 @@   THttpServerSocket = class(THttpSocket)\n       read fKeepAliveClient write fKeepAliveClient;\r\n     /// the recognized connection ID, after a call to GetRequest()\r\n     // - identifies either the raw connection on the current server, or\r\n-    // the custom header value as set by a local proxy, e.g.\r\n-    // THttpServerGeneric.RemoteConnIDHeader='X-Conn-ID' for nginx\r\n+    // the custom header value as set by a local prox\n... [truncated, 1467 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 13,
+          "deletions": 8,
+          "patch": "@@ -2528,7 +2528,7 @@   TCrtSocket = class\n     // there may be more waiting at the socket level\r\n     function SockInPending(aTimeOutMS: integer): integer;\r\n     /// checks if the low-level socket handle has been assigned\r\n-    // - just a wrapper around PtrInt(fSock)>0\r\n+    // - neither nil nor NO_SOCKET (-1) is a valid handle\r\n     function SockIsDefined: boolean;\r\n       {$ifdef HASINLINE}inline;\n... [truncated, 2287 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 195,
+          "deletions": 2,
+          "patch": "\n... [truncated, 9540 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "high"
+      },
+      "areas": [
+        "Network",
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.os.posix",
+        "mormot.net.acme",
+        "mormot.net.async",
+        "mormot.net.server",
+        "mormot.net.sock"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "92e6a3fdcc6a5e0b797d7d7445b6abe8c5ef3a11",
+      "short_sha": "92e6a3fd",
+      "subject": "net: work in progress SChannel TLS",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T11:35:53Z",
+      "url": "https://github.com/synopse/mORMot2/commit/92e6a3fdcc6a5e0b797d7d7445b6abe8c5ef3a11",
+      "parents": [
+        "7e928d23bb73c166909e2b0fa4925ee7289471fc"
+      ],
+      "stats": {
+        "additions": 422,
+        "deletions": 139,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18689\n+18692",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18689'\r\n+'2.4.18692'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 128,
+          "deletions": 24,
+          "patch": "@@ -101,7 +101,9 @@   TPollAsyncSockets = class;\n     fWasActive,\r\n     fClosed,\r\n     fFirstRead,\r\n-    {$ifndef USE_WINIOCP}\r\n+    {$ifdef USE_WINIOCP}\r\n+    fTlsWriteWait, // no I/O outstanding; accept owner checks writability\r\n+    {$else}\r\n     fSubRead,\r\n     fSubWrite,\r\n     {$endif USE_WINIOCP}\r\n@@ -351,6 +353,9 @@   TPollAsyncSockets = class\n     fOnFirstRead, fOnStop: TOnPollAsyncProc;\r\n     fOnTlsAccepted: TOnPollAsyncProc;\r\n     fTlsPendingCount: integer;\r\n+    {$ifdef USE_WINIOCP}\r\n+    fTlsWriteCount: integer;\r\n+    {$endif USE_WINIOCP}\r\n     fWaitingWrite: TPollAsyncConnections; // to implement soWaitWrite\r\n     function GetCount: integer;\r\n     procedure DoLog(TextFmt: PUtf8Char; const TextArgs: array of const;\r\n@@ -429,7 +434,8 @@   TPollAsyncSockets = class\n     // - thread-safe handle of any notified incoming packet\r\n     // - return true if something has been read or closed, false to retry later\r\n     function ProcessRead(Sender: TSynThread;\r\n-      const notif: TPollSocketResult): boolean;\r\n+      const notif: TPollSocketResult\r\n+      {$ifdef USE_WINIOCP}; IocpSub: PWinIocpSubscription = nil{$endif}): boolean;\r\n     /// one or several threads could execute this method with the pseWrite notif\r\n     // - thread-safe handle of any outgoing packets using the writer lock\r\n     // - sent  is the number of bytes already sent from connection.fWr buffer,\r\n@@ -851,7 +857,10 @@   TAsyncConnections = class(TLoggedThread)\n     fLastOperationReleaseMemorySeconds: cardinal;\r\n     fKeepConnectionInstanceMS: cardinal;\r\n     fLastOperationMS: Int64; // = GetTickCount64 as set by ProcessIdleTix()\r\n-    fTlsSweepTix: Int64; // owned by atpReadPoll or atpReadSingle only\r\n+    fTlsSweepTix: Int64; // owned by reader poll, or IOCP accept thread\r\n+    {$ifdef USE_WINIOCP}\r\n+    fTlsWriteSweepTix: Int64; // accept owner, only when fTlsWriteCount > 0\r\n+    {$endif USE_WINIOCP}\r\n     fRelayWorkSafe: TLightLock;\r\n     fRelayWorkClosed: boolean;\r\n     fRelayWorkHead, fRelayWorkTail: TAsyncConnectionRelay;\r\n@@ -2180,6 +2189,10 @@ function TPollAsyncSockets.Stop(connection: TPollAsyncConnection;\n       tlsPending := connection.ClearFlag(fTlsPending);\r\n       if tlsPending then\r\n         LockedDec32(@fTlsPendingCount);\r\n+      {$ifdef USE_WINIOCP}\r\n+      if connection.ClearFlag(fTlsWriteWait) then\r\n+        LockedDec32(@fTlsWriteCount);\r\n+      {$endif USE_WINIOCP}\r\n       // clean the TLS state\r\n       if connection.fSecure <> nil then\r\n         try\r\n@@ -2192,8 +2205,11 @@ function TPollAsyncSockets.Stop(connection: TPollAsyncConnection;\n       // unsubscribe and close the socket\r\n       {$ifdef USE_WINIOCP}\r\n       if connection.fIocpSub <> nil then\r\n-        fIocpRecvSend.Unsubscribe(connection.fIocpSub)\r\n-        // with wioUnsubscribeShutdownSocket for final wieRecv + closesocket()\r\n+        fIocpRecvSend.Unsubscribe(connection.fIocpSub,\r\n+          {Abort=}tlsPending or (caller = 'ProcessRead OnFirstRead'))\r\n+        // incomplete TLS must close immediately, not await a silent peer\r\n+      else if tlsPending then\r\n+        sock.Close\r\n       else\r\n         // close the socket even if not subscribed (e.g. HTTP/1.0)\r\n         sock.ShutdownAndClose({rdwr=}true, {waitms=}100); // ensure sent\r\n@@ -2486,10 +2502,25 @@ function TPollAsyncSockets.SetTlsInterest(connection: TPollAsyncConnection;\n   events: TPollSocketEvents): boolean;\r\n begin\r\n   result := false;\r\n-  {$ifndef USE_WINIOCP}\r\n   if fTerminated or\r\n      (connection.fSocket = nil) then\r\n     exit;\r\n+  {$ifdef USE_WINIOCP}\r\n+  if connection.fIocpSub = nil then\r\n+    exit;\r\n+  if events = [pseRead] then\r\n+    // The previous zero-byte receive was consumed by the current worker.\r\n+    result := SetReadInterest('tls read', connection, psmReadRearm)\r\n+  else if events = [pseWrite] then\r\n+  begin\r\n+    // A zero-byte WSASend may complete even when send() would block.\r\n+    // Leave the socket dormant until the accept owner's zero-time probe\r\n+    // sees writability, then post a cu\n... [truncated, 9839 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 1,
+          "patch": "@@ -1909,7 +1909,10 @@   TWinIocp = class\n       tag: TPollSocketTag): PWinIocpSubscription;\r\n     /// unsubscribe for events on a given socket\r\n     // - will also set one := nil to avoid any dangling pointer\r\n-    function Unsubscribe(var one: PWinIocpSubscription): boolean;\r\n+    // - Abort=true closes immediately instead of waiting for a peer receive;\r\n+    // outstanding IOCP references remain valid until their completion drains\r\n+    function Unsubscribe(var one: PWinIocpSubscription;\r\n+      Abort: boolean = false): boolean;\r\n     /// notify IOCP that it needs to track the next event on this subscription\r\n     // - typically called after socket recv/send to re-subscribe for events\r\n     // - for wieRecv events, you should better not supply any buf/buflen to\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.windows.inc",
+          "status": "modified",
+          "additions": 288,
+          "deletions": 112,
+          "patch": "@@ -2436,7 +2436,8 @@ begin\n       [pointer(one^.socket), Remote.IPShort], self);\r\n end;\r\n \r\n-function TWinIocp.Unsubscribe(var one: PWinIocpSubscription): boolean;\r\n+function TWinIocp.Unsubscribe(var one: PWinIocpSubscription;\r\n+  Abort: boolean): boolean;\r\n var\r\n   res: TNetResult;\r\n   o: PIocpSubscription;\r\n@@ -2451,6 +2452,18 @@ begin\n   // o^.pending CAS protects both shutdown and posting the last WSARecv()\r\n   LockedInc32(@o^.pending);\r\n   try\r\n+    if Abort then\r\n+    begin\r\n+      // no new WSARecv on an unfinished handshake: closing cancels any\r\n+      // outstanding I/O, and FinishNext keeps the subscription alive\r\n+      o^.retired := true;\r\n+      if closesocket(o^.socket) = NO_ERROR then\r\n+        o^.closed := true\r\n+      else\r\n+        o^.recvclosing := true; // last FinishNext retries the close\r\n+      result := true;\r\n+      exit;\r\n+    end;\r\n     if wioUnsubscribeShutdownSocket in fOptions then\r\n     begin\r\n       // preserve graceful shutdown: FIN first, then drain pending receive I/O\r\n@@ -2597,6 +2610,12 @@ type\n     fAcceptFirst: boolean;\r\n     fCredAcquired: boolean; // an outbound SSPI credential is owned by this client\r\n     fHandshakeDeadline: Int64;\r\n+    fHandshakeStatus: cardinal;\r\n+    fAcceptState: TNetTlsAcceptState;\r\n+    fHandshakeNeedRecv: boolean;\r\n+    // SNI reassembly state: keep completed records across would-block returns\r\n+    fHelloBuf: RawByteString;\r\n+    fHelloOffset, fHelloUsed, fHelloSize: integer;\r\n     fClientCertificate: mormot.core.os.security.PCCERT_CONTEXT; // owned duplicate for outbound mTLS\r\n     fServerContext: TSChannelServerContext;\r\n     fServerContextRef: IInterface; // thread-safe shared sever-side credentials\r\n@@ -2618,8 +2637,14 @@ type\n     function SendOutput: TNetResult;\r\n     function SendRawAll(const ctx: ShortString; buf: PByte;\r\n       len, timeout: integer): TNetResult;\r\n-    function RecvRaw(const ctx: ShortString; buf: PByte; len: integer): integer;\r\n-    procedure ReadClientHello;\r\n+    function RecvRaw(const ctx: ShortString; buf: PByte; len: integer;\r\n+      Async: boolean = false): integer;\r\n+    function ReadClientHello(Async: boolean): boolean;\r\n+    function PrepareAccept(Async: boolean): boolean;\r\n+    procedure FinishAccept(NeedCipher: boolean);\r\n+    function ContinueAccept: TNetResult;\r\n+    procedure StartHandshake(NeedRecv: boolean);\r\n+    function ContinueHandshake(Async: boolean): TNetResult;\r\n     function HandshakeStep(buf: PByteArray; var len: integer): cardinal;\r\n     procedure HandshakeLoop(NeedRecv: boolean = true);\r\n     function CompleteHandshakeToken(const ctx: ShortString;\r\n@@ -3219,7 +3244,7 @@ begin\n end;\r\n \r\n function TSChannelNetTls.RecvRaw(const ctx: ShortString;\r\n-  buf: PByte; len: integer): integer;\r\n+  buf: PByte; len: integer; Async: boolean): integer;\r\n var\r\n   res: TNetResult;\r\n   err: integer;\r\n@@ -3236,7 +3261,12 @@ begin\n     res := NetLastError(NO_ERROR, @err);\r\n     if res <> nrRetry then\r\n       raise ESChannel.CreateFmt('%s: %s %s', [ctx, _NR[res], WinErrorShort(err)]);\r\n-    WaitRawRetry(ctx, [neRead, neError], endtix, 5000); // asynchronous socket\r\n+    if Async then\r\n+    begin\r\n+      result := 0; // would block, not EOF (which raises above)\r\n+      exit;\r\n+    end;\r\n+    WaitRawRetry(ctx, [neRead, neError], endtix, 5000); // synchronous caller\r\n   until false;\r\n end;\r\n \r\n@@ -3328,6 +3358,12 @@ begin\n   fSocket := Socket;\r\n   fSessionClosed := false;\r\n   fAcceptFirst := true;\r\n+  fAcceptState := tasReady;\r\n+  fHandshakeDeadline := 0;\r\n+  fHelloBuf := '';\r\n+  fHelloOffset := 0;\r\n+  fHelloUsed := 0;\r\n+  fHelloSize := 0;\r\n   fSizeMaxRecord := 0;\r\n   fCipherName := '';\r\n   fVerifiedClientCertificate := '';\r\n@@ -3433,24 +3469,25 @@ end;\n // collect the complete first handshake message across TLS records: the record\r\n // and handshake lengths are independent, including for TLS 1.3 (legacy version):\r\n // keep fInput/fInputCount unchanged for the first AcceptSecurityContext call\r\n-procedure TSChannelNetTls.ReadClie\n... [truncated, 17579 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.sock",
+        "mormot.net.sock.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "7e928d23bb73c166909e2b0fa4925ee7289471fc",
+      "short_sha": "7e928d23",
+      "subject": "Merge branch 'master' of https://github.com/synopse/mORMot2",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T11:13:11Z",
+      "url": "https://github.com/synopse/mORMot2/commit/7e928d23bb73c166909e2b0fa4925ee7289471fc",
+      "parents": [
+        "25a01cd08bbe5831ccc0e680cdedeabcafa59aa0",
+        "6db38bf9036c960ea2eb63a8e7c956e881d1a207"
+      ],
+      "stats": {
+        "additions": 71,
+        "deletions": 0,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "ex/http-server-wapt/waptserver.lpi",
+          "status": "added",
+          "additions": 71,
+          "deletions": 0,
+          "patch": "@@ -0,0 +1,71 @@\n+<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n+<CONFIG>\n+  <ProjectOptions>\n+    <Version Value=\"12\"/>\n+    <General>\n+      <Flags>\n+        <MainUnitHasCreateFormStatements Value=\"False\"/>\n+        <MainUnitHasTitleStatement Value=\"False\"/>\n+        <MainUnitHasScaledStatement Value=\"False\"/>\n+      </Flags>\n+      <SessionStorage Value=\"InProjectDir\"/>\n+      <Title Value=\"waptserver\"/>\n+      <UseAppBundle Value=\"False\"/>\n+      <ResourceType Value=\"res\"/>\n+    </General>\n+    <BuildModes>\n+      <Item Name=\"Default\" Default=\"True\"/>\n+    </BuildModes>\n+    <PublishOptions>\n+      <Version Value=\"2\"/>\n+      <UseFileFilters Value=\"True\"/>\n+    </PublishOptions>\n+    <RunParams>\n+      <FormatVersion Value=\"2\"/>\n+    </RunParams>\n+    <RequiredPackages>\n+      <Item>\n+        <PackageName Value=\"mormot2\"/>\n+      </Item>\n+    </RequiredPackages>\n+    <Units>\n+      <Unit>\n+        <Filename Value=\"waptserver.dpr\"/>\n+        <IsPartOfProject Value=\"True\"/>\n+      </Unit>\n+      <Unit>\n+        <Filename Value=\"waptproxy.pas\"/>\n+        <IsPartOfProject Value=\"True\"/>\n+      </Unit>\n+    </Units>\n+  </ProjectOptions>\n+  <CompilerOptions>\n+    <Version Value=\"11\"/>\n+    <Target>\n+      <Filename Value=\"waptserver\"/>\n+    </Target>\n+    <SearchPaths>\n+      <IncludeFiles Value=\"$(ProjOutDir)\"/>\n+      <UnitOutputDirectory Value=\"lib/$(TargetCPU)-$(TargetOS)\"/>\n+    </SearchPaths>\n+    <CodeGeneration>\n+      <SmartLinkUnit Value=\"True\"/>\n+      <RelocatableUnit Value=\"True\"/>\n+      <Optimizations>\n+        <OptimizationLevel Value=\"3\"/>\n+      </Optimizations>\n+    </CodeGeneration>\n+    <Linking>\n+      <Debugging>\n+        <GenerateDebugInfo Value=\"False\"/>\n+      </Debugging>\n+      <LinkSmart Value=\"True\"/>\n+    </Linking>\n+    <Other>\n+      <CustomOptions Value=\"-dFPC_X64MM\"/>\n+      <OtherDefines Count=\"1\">\n+        <Define0 Value=\"FPC_X64MM\"/>\n+      </OtherDefines>\n+    </Other>\n+  </CompilerOptions>\n+</CONFIG>",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Samples"
+      ],
+      "units": [],
+      "pr": null,
+      "is_merge": true
+    },
+    {
+      "sha": "25a01cd08bbe5831ccc0e680cdedeabcafa59aa0",
+      "short_sha": "25a01cd0",
+      "subject": "net: enhance INetTls to prepare asynchronous TLS handshake",
+      "body": "- only for OpenSSL by now",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-12T11:12:46Z",
+      "url": "https://github.com/synopse/mORMot2/commit/25a01cd08bbe5831ccc0e680cdedeabcafa59aa0",
+      "parents": [
+        "d3eb95d0cfcc80f25f6093781800564858f46117"
+      ],
+      "stats": {
+        "additions": 430,
+        "deletions": 62,
+        "files": 5
+      },
+      "files": [
+        {
+          "path": "src/lib/mormot.lib.openssl11.pas",
+          "status": "modified",
+          "additions": 104,
+          "deletions": 13,
+          "patch": "@@ -11921,6 +11921,11 @@   TOpenSslNetTls = class(TInterfacedObject, INetTls)\n     fTlsHostIndex: integer;\n     fClientSide: boolean;\n     fDoSslShutdown: boolean;\n+    fRequireSni: boolean;\n+    fAcceptState: TNetTlsAcceptState;\n+    fAcceptDeadline: Int64;\n+    procedure FinishAccept;\n+    function ContinueAccept: TNetResult;\n     procedure CheckRes(const method: ShortString; res: integer = 0);\n       {$ifdef HASINLINE} inline; {$endif}\n     function CheckSsl(res: integer; error: PInteger = nil): TNetResult;\n@@ -11938,7 +11943,8 @@   TOpenSslNetTls = class(TInterfacedObject, INetTls)\n     procedure AfterBind(Socket: TNetSocket; var Context: TNetTlsContext;\n       const ServerAddress: RawUtf8);\n     procedure AfterAccept(Socket: TNetSocket; const BoundContext: TNetTlsContext;\n-      LastError, CipherName: PRawUtf8);\n+      LastError, CipherName: PRawUtf8; Async: boolean = false);\n+    function GetAcceptState(Deadline: PInt64 = nil): TNetTlsAcceptState;\n     function GetServerName(var HostName: RawUtf8): integer;\n     function GetCipherName: RawUtf8;\n     function GetRawTls: pointer;\n@@ -12611,8 +12617,7 @@ procedure TOpenSslNetTls.AfterBind(Socket: TNetSocket;\n   end;\n end;\n \n-procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n-  const BoundContext: TNetTlsContext; LastError, CipherName: PRawUtf8);\n+procedure TOpenSslNetTls.FinishAccept;\n \n   procedure SaveClientCertificate;\n   var\n@@ -12644,7 +12649,7 @@ procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n           context.PeerInfo := cert^.PeerInfo;\n         if not verified then\n           fSsl.IsVerified(@context.LastError);\n-        context.OnAfterPeerValidate(Socket, @context, fSsl, cert);\n+        context.OnAfterPeerValidate(fSocket, @context, fSsl, cert);\n       end;\n       if verified then\n       begin\n@@ -12659,11 +12664,28 @@ procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n     end;\n   end;\n \n+begin\n+  if fRequireSni and\n+     ((fTlsHostIndex = 0) or\n+      not PropNameEquals(fTlsServerName, fSsl.ServerHostName)) then\n+    raise EOpenSslNetTls.Create('AfterAccept: missing virtual host selection');\n+  if fContext^.ClientCertificateAuthentication or\n+     fContext^.ClientCertificateOptional then\n+    SaveClientCertificate;\n+  fDoSslShutdown := true;\n+end;\n+\n+procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n+  const BoundContext: TNetTlsContext; LastError, CipherName: PRawUtf8;\n+  Async: boolean);\n var\n   peer: ^TOpenSslNetTls;\n   prev: TOpenSslNetTls;\n begin\n   // this method is called on the Server side for each accepted client TCP socket\n+  fRequireSni := Assigned(BoundContext.OnSelectCredential);\n+  fAcceptState := tasReady;\n+  fAcceptDeadline := 0;\n   fSocket := Socket;\n   fVerifiedClientCertificate := '';\n   fVerifiedClientSubject := '';\n@@ -12685,16 +12707,16 @@ procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n       CheckRes('AfterAccept SSL_new');\n     CheckRes('AfterAccept set_fd',\n       SSLSetFdNoSigPipe(fSsl, Socket.Socket)); // MSG_NOSIGNAL on OpenSSL 4+\n-    // server TLS negotiation with server\n+    if Async then\n+    begin\n+      // CheckIO will drive SSL_accept before consuming any application bytes.\n+      SSL_set_accept_state(fSsl);\n+      fAcceptDeadline := GetTickCount64 + 5000;\n+      fAcceptState := tasWantRead;\n+      exit;\n+    end;\n     CheckProc(@SSL_accept, 'AfterAccept SSL_accept');\n-    if Assigned(BoundContext.OnSelectCredential) and\n-       ((fTlsHostIndex = 0) or\n-        not PropNameEquals(fTlsServerName, fSsl.ServerHostName)) then\n-      raise EOpenSslNetTls.Create('AfterAccept: missing virtual host selection');\n-    fDoSslShutdown := true; // need explicit SSL_shutdown() at closing\n-    if fContext^.ClientCertificateAuthentication or\n-       fContext^.ClientCertificateOptional then\n-      SaveClientCertificate;\n+    FinishAccept;\n     if CipherName <> nil then\n       CipherName^ := GetCipherName;\n   finally\n@@ -12703,6 +12725,66 @@ procedure TOpenSslNetTls.AfterAccept(Socket: TNetSocket;\n   end;\n\n... [truncated, 2147 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18688\n+18689",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18688'\r\n+'2.4.18689'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 267,
+          "deletions": 43,
+          "patch": "@@ -126,7 +126,8 @@   TPollAsyncSockets = class;\n     fHttpResumeRead,\r\n     fHttpResumeOnUnlock,\r\n     fHttpResumeQueued,\r\n-    fHttp10Port);\r\n+    fHttp10Port,\r\n+    fTlsPending); // initial TLS negotiation owns the reader readiness mask\r\n   TPollAsyncConnectionFlags = set of TPollAsyncConnectionFlag;\r\n   PPollAsyncConnectionFlags = ^TPollAsyncConnectionFlags;\r\n \r\n@@ -348,6 +349,8 @@   TPollAsyncSockets = class\n     fReadMaxBytes: integer;\r\n     fOnStart: TOnPollAsyncFunc;\r\n     fOnFirstRead, fOnStop: TOnPollAsyncProc;\r\n+    fOnTlsAccepted: TOnPollAsyncProc;\r\n+    fTlsPendingCount: integer;\r\n     fWaitingWrite: TPollAsyncConnections; // to implement soWaitWrite\r\n     function GetCount: integer;\r\n     procedure DoLog(TextFmt: PUtf8Char; const TextArgs: array of const;\r\n@@ -368,6 +371,9 @@   TPollAsyncSockets = class\n       connection: TPollAsyncConnection; mode: TPollSocketsSubscribeMode): boolean;\r\n     function SubscribeConnection(const caller: ShortString;\r\n       connection: TPollAsyncConnection; sub: TPollSocketEvent): boolean;\r\n+    // initial TLS owns the reader registration, even when waiting for a write\r\n+    function SetTlsInterest(connection: TPollAsyncConnection;\r\n+      events: TPollSocketEvents): boolean;\r\n     // start a non-blocking connect on a new, registered and non-blocking socket\r\n     // - initialize all protocol state before calling: AfterWrite may be called\r\n     // as soon as the connection is published to the poller\r\n@@ -845,6 +851,7 @@   TAsyncConnections = class(TLoggedThread)\n     fLastOperationReleaseMemorySeconds: cardinal;\r\n     fKeepConnectionInstanceMS: cardinal;\r\n     fLastOperationMS: Int64; // = GetTickCount64 as set by ProcessIdleTix()\r\n+    fTlsSweepTix: Int64; // owned by atpReadPoll or atpReadSingle only\r\n     fRelayWorkSafe: TLightLock;\r\n     fRelayWorkClosed: boolean;\r\n     fRelayWorkHead, fRelayWorkTail: TAsyncConnectionRelay;\r\n@@ -894,6 +901,7 @@   TAsyncConnections = class(TLoggedThread)\n     procedure DoLog(Level: TSynLogLevel; TextFmt: PUtf8Char;\r\n       const TextArgs: array of const; Instance: TObject);\r\n     procedure ProcessIdleTix(Sender: TObject; NowTix: Int64); virtual;\r\n+    procedure CheckTlsTimeouts;\r\n     // caller owns a relay reference; queued work acquires its own reference\r\n     function QueueRelayWork(relay: TAsyncConnectionRelay;\r\n       work: TAsyncRelayWork): boolean;\r\n@@ -1096,7 +1104,8 @@   TAsyncServer = class(TAsyncConnections)\n     fMaxConnections: integer;\r\n     fSelectCredential: TOnNetTlsSelectCredential;\r\n     fTlsHandshakeCount: integer;\r\n-    fTlsHandshakeLimit: integer;\r\n+    fTlsHandshakeLimit: integer; // synchronous provider fallback only\r\n+    fMaxTlsPending: integer; // independent of worker count\r\n     fAccepted: Int64;\r\n     fExecuteState: THttpServerExecuteState;\r\n     fExecuteAcceptOnly: boolean; // W in other thread (POSIX THttpAsyncServer)\r\n@@ -1105,6 +1114,7 @@   TAsyncServer = class(TAsyncConnections)\n     fBanned: THttpAcceptBan;  // for hsoBan40xIP or BlackList\r\n     fRelayUpstream: TNetAddr; // immutable after construction\r\n     procedure OnFirstReadDoTls(Sender: TPollAsyncConnection);\r\n+    procedure OnTlsAccepted(Sender: TPollAsyncConnection);\r\n     procedure SetExecuteState(State: THttpServerExecuteState); virtual;\r\n     /// apply common admission checks and dispatch an accepted socket\r\n     // - consumes client (sets it to nil), whether accepted or rejected\r\n@@ -1166,6 +1176,10 @@   TAsyncServer = class(TAsyncConnections)\n     // the internal thread pool\r\n     property MaxPending: integer\r\n       read fMaxPending write fMaxPending;\r\n+    /// maximum unfinished asynchronous TLS negotiations (0 = unlimited)\r\n+    // - independent of thread count; synchronous providers keep their guard\r\n+    property MaxTlsPending: integer\r\n+      read fMaxTlsPending write fMaxTlsPending;\r\n   end;\r\n \r\n   /// thread-pooled high-performance multiple TCP clients to a single server\r\n@@ -2137,6 +2151,7 @@ function TPollAsyncSockets.Stop(connection: TPol\n... [truncated, 17775 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 7,
+          "deletions": 0,
+          "patch": "@@ -1657,7 +1657,12 @@ procedure FastCgiAppendParam(var Dest: TSynTempAdder;\n end;\r\n \r\n type\r\n+  {$ifdef USERECORDWITHMETHODS}\r\n+  TCgiParams = record\r\n+  {$else}\r\n   TCgiParams = object\r\n+  {$endif USERECORDWITHMETHODS}\r\n+  public\r\n     Dest: ^TSynTempAdder;\r\n     Env: boolean;\r\n     procedure AddName(Name: PUtf8Char; NameLen, ValueLen: PtrInt);\r\n@@ -2883,6 +2888,7 @@   TAsyncProxyRequest = record\n   {$else}\r\n   TAsyncProxyRequest = object\r\n   {$endif USERECORDWITHMETHODS}\r\n+  public\r\n     Ctxt: THttpServerRequest;\r\n     Settings: THttpProxyUrlSettings;\r\n     Route: THttpProxyUrl; // used only during synchronous Start\r\n@@ -4443,6 +4449,7 @@   TStartProxyRequest = record\n   {$else}\r\n   TStartProxyRequest = object\r\n   {$endif USERECORDWITHMETHODS}\r\n+  public\r\n     ctxt: THttpServerRequestAbstract;\r\n     proxy: THttpProxyUrl;       // server proxy definition\r\n     filename: TFileName;        // full file name, including path\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 37,
+          "deletions": 2,
+          "patch": "@@ -1272,6 +1272,11 @@   TNetTlsContext = record\n       read GetOptions write SetOptions;\r\n   end;\r\n \r\n+  /// initial server-side negotiation state, independent of application I/O\r\n+  // - tasReady also identifies a provider supporting Async AfterAccept before use\r\n+  // - tasUnsupported identifies a provider requiring synchronous AfterAccept\r\n+  TNetTlsAcceptState = (tasReady, tasUnsupported, tasWantRead, tasWantWrite);\r\n+\r\n   /// abstract definition of the TLS encrypted layer\r\n   // - is implemented e.g. by the SChannel API on Windows by this unit, or\r\n   // OpenSSL on POSIX if you include mormot.lib.openssl11 to your project\r\n@@ -1289,11 +1294,22 @@   TNetTlsContext = record\n       const ServerAddress: RawUtf8);\r\n     /// method called for each new connection accepted on server side\r\n     // - should make the proper server-side TLS handshake and create a session\r\n-    // - should raise an exception on error\r\n+    // - should raise an exception on initialization or synchronous error\r\n     // - BoundContext contains the server policy and AcceptCert from AfterBind(),\r\n     // and should remain valid for the accepted connection lifetime\r\n+    // - Async=true requires a non-blocking socket and a supporting provider:\r\n+    // Receive/Send continue the initial negotiation, returning nrRetry and\r\n+    // GetAcceptState() until complete; no plaintext is exposed before validation\r\n+    // - LastError and CipherName are synchronous outputs only; no caller-owned\r\n+    // pointer may be retained by an asynchronous provider\r\n     procedure AfterAccept(Socket: TNetSocket; const BoundContext: TNetTlsContext;\r\n-      LastError, CipherName: PRawUtf8);\r\n+      LastError, CipherName: PRawUtf8; Async: boolean = false);\r\n+    /// query initial server negotiation state (and its absolute monotonic deadline)\r\n+    // - tasReady means no initial negotiation is pending; tasUnsupported means\r\n+    // the provider requires synchronous AfterAccept\r\n+    // - Deadline^ is zero unless an asynchronous initial handshake is pending\r\n+    // - serialize with Receive/Send on the same connection\r\n+    function GetAcceptState(Deadline: PInt64 = nil): TNetTlsAcceptState;\r\n     /// selected virtual host after a successful server handshake (zero if unused)\r\n     function GetServerName(var HostName: RawUtf8): integer;\r\n     /// retrieve the textual name of the cipher used following AfterAccept()\r\n@@ -1690,6 +1706,11 @@   TPollSockets = class(TPollAbstract)\n     // will take place during the next PollForPendingEvents() call\r\n     function Subscribe(socket: TNetSocket; events: TPollSocketEvents;\r\n       tag: TPollSocketTag): boolean; override;\r\n+    /// replace the event mask of an existing continuous epoll registration\r\n+    // - never removes the registration or closes the socket\r\n+    // - returns false on non-epoll backends; serialize with Unsubscribe()\r\n+    function UpdateInterest(socket: TNetSocket; events: TPollS\n... [truncated, 1057 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.sock.windows.inc",
+          "status": "modified",
+          "additions": 13,
+          "deletions": 2,
+          "patch": "\n... [truncated, 1252 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "External libs"
+      ],
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.sock",
+        "mormot.net.sock.windows"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "262b8a615237fd8bbff25df97436a806e2a507bb",
+      "short_sha": "262b8a61",
+      "subject": "core: new FPCMM_LARGECACHE conditional to reuse the released large blocks in fpcx64mm",
+      "body": "- large blocks (> 256KB) were always returned to the OS: GetMem is a mmap, a growing ReallocMem a mremap, FreeMem a munmap, and the next block has to page-fault its whole content again\n- keep the last released large blocks, up to 64 blocks and 64MB, each of 32MB at most\n- GetMem and a growing ReallocMem reuse the most recently released block which fits, if not bigger than twice the request, so that ReallocateLargeBlock() would not shrink it\n- AllocMem fills a reused block, which was not zeroed by the OS\n- those blocks are still mapped, so remain in Large.CurrentBytes: new TMMStatus.LargeCacheBytes field reports them\n- defined for FPCMM_SERVER, so not for FPCMM_GUI\n- ex/lang-cmp on x86_64 Linux (50 connections, 8MB responses) went from 900 to 2100 requests per second (2300 with the libc MM), and its peak RSS from 430MB to 460MB (1050MB with the libc MM)\n- mormot2tests on Linux called mmap about 5000 times for 9GB of large blocks: now 152 times for 438MB\n- TTestCoreBase._fpcx64mm now also validates AllocMem and ReallocMem over a reused block",
+      "author": "zen010101",
+      "date": "2026-12-11T17:13:06Z",
+      "url": "https://github.com/synopse/mORMot2/commit/262b8a615237fd8bbff25df97436a806e2a507bb",
+      "parents": [
+        "ccc626f132daf64d558021b3bef22e366583451a"
+      ],
+      "stats": {
+        "additions": 191,
+        "deletions": 11,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.fpcx64mm.pas",
+          "status": "modified",
+          "additions": 171,
+          "deletions": 10,
+          "patch": "@@ -62,6 +62,7 @@\n // target a multi-threaded service on a modern CPU (default)\r\n // - define FPCMM_DEBUG, FPCMM_ASSUMEMULTITHREAD, FPCMM_ERMS, FPCMM_TINYPERTHREAD\r\n // and FPCMM_MEDIUMTOLARGE unless FPCMM_MEDIUMPERTHREAD is active\r\n+// - define FPCMM_LARGECACHE to reuse the released large blocks\r\n // - currently mormot2tests run with no contention when FPCMM_SERVER is set :)\r\n {$define FPCMM_SERVER}\r\n \r\n@@ -152,6 +153,15 @@\n // - would slightly increase OS memory but usually seldom happens\r\n {.$define FPCMM_MEDIUMTOLARGE}\r\n \r\n+// keep the released large blocks to reuse them with no mmap/munmap syscall\r\n+// - up to 64 blocks and 64MB are kept, each of 32MB at most, and the most\r\n+// recently released block is reused, if not bigger than twice the request\r\n+// - a growing ReallocMem() also tries those blocks before calling mremap()\r\n+// - defined for FPCMM_SERVER: ex/lang-cmp returning 8MB responses to 50\r\n+// connections on Linux went from 900 to 2100 requests per second (2300 with\r\n+// the libc MM), and its peak RSS from 430MB to 460MB (1050MB with the libc MM)\r\n+{.$define FPCMM_LARGECACHE}\r\n+\r\n // use the current thread id to identify one of 4 user-medium arenas\r\n // - warning: EXPERIMENTAL Linux and Win64 ONLY, due to aligned OS allocations\r\n // and very low-level asm tricks\r\n@@ -225,6 +235,7 @@ interface\n     {$define FPCMM_ASSUMEMULTITHREAD}\r\n     {$define FPCMM_ERMS}\r\n     {$define FPCMM_TINYPERTHREAD} // thread affinity matters with a few threads\r\n+    {$define FPCMM_LARGECACHE}    // munmap + mmap + page faults do not scale\r\n     {$ifndef FPCMM_MEDIUMPERTHREAD}\r\n       {$define FPCMM_MEDIUMTOLARGE} // mmap is better than sleeping\r\n     {$endif FPCMM_MEDIUMPERTHREAD}\r\n@@ -288,6 +299,11 @@   TMMStatus = record\n     // - see also GetSmallBlockContention() for more detailed information\r\n     // - by design, our FreeMem() can't block thanks to its lock-less free list\r\n     SmallGetmemSleepCount: PtrUInt;\r\n+    {$ifdef FPCMM_LARGECACHE}\r\n+    /// how many bytes of released large blocks are kept to be reused\r\n+    // - those blocks are still mapped, so are part of Large.CurrentBytes\r\n+    LargeCacheBytes: PtrUInt;\r\n+    {$endif FPCMM_LARGECACHE}\r\n   end;\r\n   PMMStatus = ^TMMStatus;\r\n \r\n@@ -431,6 +447,7 @@ function GetHeapStatus(const context: ShortString; smallblockstatuscount,\n     {$ifdef FPCMM_TINYPERTHREAD}     + ' tinpt'       {$endif}\r\n     {$ifdef FPCMM_MEDIUMPERTHREAD}   + ' medpt'       {$endif}\r\n     {$ifdef FPCMM_MEDIUMTOLARGE}     + ' medlrg'      {$endif}\r\n+    {$ifdef FPCMM_LARGECACHE}        + ' lrgcache'    {$endif}\r\n     {$ifdef FPCMM_ERMS}              + ' erms'        {$endif}\r\n     {$ifdef FPCMM_DEBUG}             + ' debug'       {$endif}\r\n     {$ifdef FPCMM_REPORTMEMORYLEAKS} + ' repmemleak'  {$endif};\r\n@@ -456,7 +473,8 @@ implementation\n   - MEDIUM <= 256 KB\r\n     Separated pool(s) of bitmap-marked chunks, fed from 1.25MB of OS chunks\r\n   - LARGE  > 256 KB\r\n-    Directly fed from OS mmap/virtualalloc with mremap when growing\r\n+    Directly fed from OS mmap/virtualalloc with mremap when growing, or\r\n+    from the last released blocks if FPCMM_LARGECACHE is defined\r\n \r\n   The original FastMM4 was enhanced as such, especially in FPCMM_SERVER mode:\r\n   - FPC compatibility, even on POSIX/Linux, also for FPC specific API behavior;\r\n@@ -1204,7 +1222,8 @@   TMediumFreeBlock = record\n   TLargeBlockHeader = record\r\n     PreviousLargeBlockHeader: PLargeBlockHeader;\r\n     NextLargeBlockHeader: PLargeBlockHeader;\r\n-    Reserved: PtrUInt;\r\n+    // <> 0 once reused by FPCMM_LARGECACHE, i.e. no longer zeroed by the OS\r\n+    Reused: PtrUInt;\r\n     BlockSizeAndFlags: PtrUInt;\r\n   end;\r\n \r\n@@ -1219,6 +1238,11 @@   TLargeBlockHeader = record\n   LargeBlockGranularity2Size = 2 shl 21;  // for size >= 4MB\r\n   // on Linux, mremap() on PMD_SIZE=2MB aligned data can make a huge speedup\r\n   {$endif FPCMM_LARGEBIGALIGN}\r\n+  {$ifdef FPCMM_LARGECACHE}\r\n+  LargeCacheMaxCount         = 64;        // released large blocks to keep\r\n+  La\n... [truncated, 8185 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 20,
+          "deletions": 1,
+          "patch": "@@ -396,7 +396,9 @@ procedure TTestCoreBase._fpcx64mm;\n     6291416, 6291417, 6291418);\r\n var\r\n   i: PtrInt;\r\n-  p: pointer;\r\n+  n: PtrUInt;\r\n+  crc: cardinal;\r\n+  p, q: pointer;\r\n begin\r\n   for i := 0 to high(Sizes) do\r\n   begin\r\n@@ -407,6 +409,23 @@ procedure TTestCoreBase._fpcx64mm;\n       FreeMem(p);\r\n     end;\r\n   end;\r\n+  // FPCMM_LARGECACHE: a reused large block was not zeroed by the OS\r\n+  p := GetMem(1 shl 20);\r\n+  FillCharFast(p^, 1 shl 20, $a5);\r\n+  FreeMem(p);\r\n+  p := AllocMem(1 shl 20);\r\n+  Check(IsZero(p, 1 shl 20), 'AllocMem');\r\n+  // and growing into a reused block should keep the whole content\r\n+  n := MemSize(p);\r\n+  FillIncreasing(p, 1, n shr 2);\r\n+  crc := crc32c(0, p, n);\r\n+  q := GetMem(n + n shr 1);\r\n+  FillCharFast(q^, n + n shr 1, $5a);\r\n+  FreeMem(q);\r\n+  ReallocMem(p, n + n shr 1);\r\n+  Check(MemSize(p) >= n + n shr 1, 'ReallocMem');\r\n+  CheckEqual(crc32c(0, p, n), crc, 'ReallocMem');\r\n+  FreeMem(p);\r\n end;\r\n \r\n {$endif FPC_X64MM}\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.fpcx64mm"
+      ],
+      "pr": null,
+      "is_merge": false
+    }
+  ]
+}
