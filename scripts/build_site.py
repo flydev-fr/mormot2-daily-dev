@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
+import hashlib
 import html
 import json
 import pathlib
@@ -149,6 +151,17 @@ def find_podcast(edition_date: str, lang: str, latest: bool) -> dict | None:
 
 def esc(value) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
+
+
+@functools.lru_cache(maxsize=None)
+def asset(name: str) -> str:
+    """An asset's path with a version taken from its content.
+
+    The CDN tells browsers to keep CSS and JS for hours, while pages are always
+    fresh: without this, a new page meets yesterday's styles and script.
+    """
+    digest = hashlib.sha256((SITE_SRC / "assets" / name).read_bytes()).hexdigest()
+    return f"assets/{name}?v={digest[:10]}"
 
 
 def words(*texts: str) -> int:
@@ -609,7 +622,7 @@ def layout(title: str, body: str, *, description: str, base: str = "",
 {alternates}
 <link rel="preload" as="font" type="font/woff" href="{root}assets/fonts/Lekton-Regular.woff" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="{root}assets/fonts/SerrifVF.woff2" crossorigin>
-<link rel="stylesheet" href="{root}assets/style.css">
+<link rel="stylesheet" href="{root}{asset('style.css')}">
 {extra_head}
 </head>
 <body>
@@ -646,7 +659,7 @@ def layout(title: str, body: str, *, description: str, base: str = "",
        <a href="{base}feed.xml">RSS</a> · <a href="{root}data.json">JSON</a></p>
   </div>
 </footer>
-<script src="{root}assets/app.js"></script>
+<script src="{root}{asset('app.js')}"></script>
 </body>
 </html>
 """
