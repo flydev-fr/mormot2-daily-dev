@@ -1,0 +1,545 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-12",
+  "edition_title": {
+    "en": "Async TLS reaches SChannel as reverse proxies gain connection affinity",
+    "fr": "TLS asynchrone sous SChannel et affinité de connexion pour le proxy inverse",
+    "zh": "异步 TLS 支持 SChannel，反向代理新增连接亲和性",
+    "ru": "Асинхронный TLS в SChannel и привязка соединений обратного прокси"
+  },
+  "intro": {
+    "en": "Async HTTPS listeners can negotiate TLS without holding a worker through each wait, on OpenSSL and Windows SChannel. WAPT reverse routes can dedicate an HTTP origin socket to each frontend connection. Delphi and FPC teams using custom TLS providers need to check INetTls compatibility, and FPC servers should measure the new large-block cache under their own workload.",
+    "fr": "Les serveurs HTTPS asynchrones peuvent négocier TLS sans immobiliser un worker à chaque attente, avec OpenSSL et SChannel sous Windows. Les routes inverses WAPT peuvent dédier un socket HTTP amont à chaque connexion frontale. Avec un moteur TLS personnalisé, vérifier la compatibilité INetTls ; côté FPC, mesurer le cache de gros blocs sous sa propre charge.",
+    "zh": "异步 HTTPS 监听器可在 OpenSSL 和 Windows SChannel 上协商 TLS，无须在每次等待时占用工作线程。WAPT 反代路由可为每条前端连接分配专用 HTTP 上游套接字。使用自定义 TLS 提供程序的 Delphi 和 FPC 团队应检查 INetTls 兼容性，FPC 服务应在自身负载下评估大块缓存。",
+    "ru": "Асинхронный HTTPS согласовывает TLS в OpenSSL и Windows SChannel, не удерживая рабочий поток на каждом ожидании. Обратные маршруты WAPT могут выделять отдельный HTTP-сокет для каждого фронтенда. Командам Delphi и FPC с собственными провайдерами нужно проверить совместимость INetTls, а серверам FPC — измерить работу кеша крупных блоков под своей нагрузкой."
+  },
+  "tldr": {
+    "en": [
+      "Async HTTPS advances TLS handshakes on readiness events with both OpenSSL and Windows SChannel.",
+      "Custom INetTls providers must implement GetAcceptState and accept Async and Deadline in AfterAccept.",
+      "WAPT reverse routes default to a dedicated HTTP/1.1 origin connection per frontend connection.",
+      "The FPC x86-64 server allocator retains up to 64 MiB of freed large blocks for reuse."
+    ],
+    "fr": [
+      "Le HTTPS asynchrone avance par événements avec OpenSSL et SChannel sous Windows.",
+      "Les moteurs INetTls personnalisés doivent implémenter GetAcceptState et accepter Async et Deadline dans AfterAccept.",
+      "Les routes inverses WAPT dédient par défaut une connexion HTTP/1.1 amont à chaque connexion frontale.",
+      "L’allocateur serveur FPC x86-64 garde jusqu’à 64 Mio de gros blocs libérés pour les réutiliser."
+    ],
+    "zh": [
+      "异步 HTTPS 在 OpenSSL 和 Windows SChannel 上均按就绪事件推进 TLS 握手。",
+      "自定义 INetTls 提供程序必须实现 GetAcceptState，并在 AfterAccept 中接受 Async 与 Deadline。",
+      "WAPT 反代路由默认将一条 HTTP/1.1 上游连接专用于每条前端连接。",
+      "FPC x86-64 服务端分配器保留最多 64 MiB 已释放的大块内存供复用。"
+    ],
+    "ru": [
+      "Асинхронный HTTPS продвигает согласование TLS по событиям в OpenSSL и Windows SChannel.",
+      "Собственным провайдерам INetTls нужны GetAcceptState и параметры Async и Deadline в AfterAccept.",
+      "Обратные маршруты WAPT по умолчанию выделяют фронтенду отдельное соединение HTTP/1.1 с источником.",
+      "Серверный аллокатор FPC x86-64 хранит до 64 МиБ освобождённых крупных блоков для повторного использования."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Stage build 2.4.18702, the edition head. No later superseded_by links are recorded; in this batch the TLS and affinity changes have follow-up fixes, so avoid stopping at their initial commits. Rebuild custom INetTls implementations, then verify handshake deadlines and affinity with your deployed providers and origins. Check RSS separately on FPCMM_SERVER.",
+    "fr": "Tester en préproduction le build 2.4.18702, tête de l’édition. Aucun lien superseded_by ultérieur n’est indiqué ; ce lot corrige en plusieurs étapes TLS et l’affinité, ne pas s’arrêter à leurs premiers commits. Recompiler les implémentations INetTls, puis vérifier délais TLS et affinité avec les moteurs et origines utilisés. Contrôler le RSS séparément avec FPCMM_SERVER.",
+    "zh": "先在预发布环境测试本期末尾构建 2.4.18702。未记录后续 superseded_by；本期包含 TLS 和连接亲和性的后续修复，勿停在初始提交。重新编译自定义 INetTls 实现，再用实际提供程序及上游验证握手期限和连接亲和性；单独检查 FPCMM_SERVER 的 RSS。",
+    "ru": "Проверьте на стенде итоговую сборку 2.4.18702. Более поздние superseded_by не указаны; TLS и привязка соединений исправлялись внутри выпуска, поэтому не останавливайтесь на первых коммитах. Пересоберите реализации INetTls и проверьте сроки TLS и привязку со своими провайдерами и источниками. Отдельно измерьте RSS с FPCMM_SERVER."
+  },
+  "notes": {
+    "en": "This is a source review; no Delphi/FPC compile or network benchmark was performed for this edition.",
+    "fr": "Cette revue porte sur le code ; aucune compilation Delphi/FPC ni mesure de performance réseau n’a été effectuée pour cette édition.",
+    "zh": "本期为源代码审查，未执行 Delphi/FPC 编译或网络基准测试。",
+    "ru": "Это обзор исходников; сборка Delphi/FPC и сетевые замеры не выполнялись."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "Non-blocking TLS acceptance",
+        "fr": "Négociation TLS non bloquante",
+        "zh": "非阻塞 TLS 接收",
+        "ru": "Неблокирующий приём TLS"
+      },
+      "summary": {
+        "en": "OpenSSL support precedes SChannel support, poller changes and admission-time deadlines.",
+        "fr": "La prise en charge OpenSSL précède celle de SChannel, les changements de polling et les délais dès l’admission.",
+        "zh": "OpenSSL 支持先行，随后加入 SChannel、轮询改动及准入时计算的截止时间。",
+        "ru": "За поддержкой OpenSSL следуют SChannel, изменения опроса и отсчёт срока с момента допуска."
+      },
+      "shas": [
+        "25a01cd08bbe5831ccc0e680cdedeabcafa59aa0",
+        "92e6a3fdcc6a5e0b797d7d7445b6abe8c5ef3a11",
+        "5b268825c14744992264d2e23534cf9fc05d5e2d",
+        "e0596facc888e8c750fe4a1607a01d809e0336a0",
+        "5d6425bb2edc89437f6767b416172e1999f8db0c",
+        "40c2c56019befb3c36a31778d8a111aba43c12b4"
+      ]
+    },
+    {
+      "title": {
+        "en": "HTTP proxy connection affinity",
+        "fr": "Affinité des connexions du proxy HTTP",
+        "zh": "HTTP 代理连接亲和性",
+        "ru": "Привязка соединений HTTP-прокси"
+      },
+      "summary": {
+        "en": "One origin connection can belong to one frontend; later fixes refine parked connection teardown and chunk parsing.",
+        "fr": "Une connexion amont peut être dédiée à un frontal ; les correctifs suivants affinent la fermeture et la lecture des chunks.",
+        "zh": "一条上游连接可专属于一条前端连接；后续修复完善保留连接的关闭与分块解析。",
+        "ru": "Одно соединение с источником привязывается к одному фронтенду; дальнейшие исправления уточняют закрытие и чтение чанков."
+      },
+      "shas": [
+        "d816c08a8f2ce15e840f3edc3c6f0e8a576793f6",
+        "eb2909fa501bcf4323e7feb7b90405a4f12b4423",
+        "bc5906738bc3d13a6f5948450a80c13e787f98b3"
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "sha": "bc5906738bc3d13a6f5948450a80c13e787f98b3",
+      "headline": {
+        "en": "Oversized hexadecimal chunk lengths no longer wrap",
+        "fr": "Les tailles de chunks hexadécimales ne débordent plus",
+        "zh": "过大的十六进制分块长度不再回绕",
+        "ru": "Слишком большие шестнадцатеричные размеры чанков больше не переполняются"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "ParseHex0x saturates on 32-bit overflow. The chunk readers in mormot.net.http use unsigned lengths, and the strict path rejects a missing initial hex digit.",
+        "fr": "ParseHex0x sature en cas de dépassement sur 32 bits. Les lecteurs de chunks de mormot.net.http utilisent des tailles non signées, et le mode strict exige un premier chiffre hexadécimal.",
+        "zh": "ParseHex0x 在 32 位溢出时返回饱和值。mormot.net.http 的分块读取使用无符号长度，严格模式要求首字符为十六进制数字。",
+        "ru": "ParseHex0x возвращает предельное значение при 32-битном переполнении. Чтение чанков в mormot.net.http использует беззнаковые размеры, а строгий режим требует первую шестнадцатеричную цифру."
+      },
+      "impact": {
+        "en": "Delphi/FPC HTTP services keep their existing chunk size limits; over-range input can no longer wrap to a smaller length along this path.",
+        "fr": "Les services HTTP Delphi/FPC gardent leurs limites de taille ; une valeur hors plage ne peut plus redevenir une petite taille sur ce chemin.",
+        "zh": "Delphi/FPC HTTP 服务保留原有限制；超范围输入在此路径上不会回绕为较小长度。",
+        "ru": "Службы HTTP на Delphi/FPC сохраняют прежние лимиты; размер вне диапазона на этом пути больше не превращается в малое значение."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Retest valid chunked uploads and rejection of out-of-range chunk sizes.",
+        "fr": "Retester les transferts chunked valides et le rejet des tailles hors plage.",
+        "zh": "复测有效的分块上传及超范围分块大小的拒绝。",
+        "ru": "Повторно проверьте корректные загрузки чанками и отклонение размеров вне диапазона."
+      },
+      "units": [
+        "mormot.core.base",
+        "mormot.net.http"
+      ],
+      "api_changes": [
+        {
+          "symbol": "ParseHex0x",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "eb2909fa501bcf4323e7feb7b90405a4f12b4423",
+      "headline": {
+        "en": "Proxy affinity closes the frontend when the parked origin is lost",
+        "fr": "Le proxy ferme le frontal si la connexion amont réservée disparaît",
+        "zh": "保留的上游连接失效时代理关闭前端",
+        "ru": "Прокси закрывает фронтенд при потере зарезервированного соединения"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpAsyncExchange distinguishes parking from final teardown and checks a parked origin before reuse. mormot.net.http shares chunk-size handling between its body readers.",
+        "fr": "THttpAsyncExchange sépare la mise en réserve de la fermeture définitive et vérifie l’amont avant réutilisation. mormot.net.http mutualise la lecture des tailles de chunks.",
+        "zh": "THttpAsyncExchange 区分保留连接与最终清理，并在复用前检查上游。mormot.net.http 在各请求体读取路径间共用分块大小处理。",
+        "ru": "THttpAsyncExchange различает резервирование и окончательное закрытие и проверяет соединение перед повторным использованием. mormot.net.http объединяет разбор размеров чанков."
+      },
+      "impact": {
+        "en": "With affinity enabled, Delphi/FPC proxies close the frontend when the parked origin is lost instead of silently resuming a connection-bound session on a replacement socket.",
+        "fr": "Lorsque l’affinité est active, les proxies Delphi/FPC ferment le frontal si l’amont réservé disparaît, au lieu de reprendre la session sur un autre socket.",
+        "zh": "启用亲和性后，保留的上游连接失效时 Delphi/FPC 代理关闭前端，不会在替代套接字上静默续用绑定到连接的会话。",
+        "ru": "При включённой привязке прокси Delphi/FPC закрывает фронтенд при потере зарезервированного соединения, не продолжая привязанную сессию на новом сокете."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "In staging, close a parked origin and check that the corresponding frontend closes without reconnecting to the origin.",
+        "fr": "En préproduction, fermer une connexion amont réservée et vérifier que le frontal associé ferme sans se reconnecter à l’amont.",
+        "zh": "在预发布环境关闭保留的上游连接，确认对应前端关闭且不会重连上游。",
+        "ru": "На стенде закройте зарезервированное соединение с источником и проверьте, что фронтенд закрывается без переподключения."
+      },
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http"
+      ]
+    },
+    {
+      "sha": "d816c08a8f2ce15e840f3edc3c6f0e8a576793f6",
+      "headline": {
+        "en": "Reverse proxies can dedicate an HTTP origin socket to each client",
+        "fr": "Le proxy inverse peut dédier un socket HTTP amont à chaque client",
+        "zh": "反向代理可为每个客户端独占 HTTP 上游套接字",
+        "ru": "Обратный прокси может выделять каждому клиенту отдельный HTTP-сокет"
+      },
+      "category": "feature",
+      "severity": "high",
+      "what_changed": {
+        "en": "ConnectionAffinity reserves one streaming plain HTTP/1.1 TCP origin connection for a frontend connection. THttpAsyncExchange.Start gains an optional Affinity parameter.",
+        "fr": "ConnectionAffinity réserve une connexion TCP HTTP/1.1 non chiffrée en streaming à une connexion frontale. THttpAsyncExchange.Start gagne le paramètre facultatif Affinity.",
+        "zh": "ConnectionAffinity 为一条前端连接保留一条流式明文 HTTP/1.1 TCP 上游连接。THttpAsyncExchange.Start 新增可选参数 Affinity。",
+        "ru": "ConnectionAffinity резервирует одно потоковое TCP-соединение HTTP/1.1 без TLS для фронтенда. THttpAsyncExchange.Start получает необязательный параметр Affinity."
+      },
+      "impact": {
+        "en": "Generic proxies default to off; WAPT reverse routes default to on. Affinity preserves connection-bound origin sessions but closes the frontend if the origin closes; different origins require separate frontend connections.",
+        "fr": "Le proxy générique le désactive par défaut, contrairement aux routes inverses WAPT. L’affinité préserve les sessions liées à la connexion, mais ferme le frontal si l’amont ferme ; des origines distinctes exigent des connexions distinctes.",
+        "zh": "通用代理默认关闭，WAPT 反代路由默认开启。亲和性保留绑定到连接的上游会话，但上游关闭时前端也关闭；不同上游需要不同前端连接。",
+        "ru": "В обычном прокси режим выключен по умолчанию, а в обратных маршрутах WAPT включён. Сессии сохраняются в рамках соединения; при закрытии источника закрывается фронтенд. Для разных источников нужны отдельные соединения."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Check WAPT route origin consistency and connection-bound authentication; disable ConnectionAffinity for routes that intentionally mix origins.",
+        "fr": "Vérifier la cohérence des origines et l’authentification liée à la connexion dans WAPT ; désactiver ConnectionAffinity pour les routes qui mélangent volontairement les origines.",
+        "zh": "检查 WAPT 路由的上游一致性与连接绑定认证；对有意混用上游的路由关闭 ConnectionAffinity。",
+        "ru": "Проверьте согласованность источников и привязку аутентификации к соединению в WAPT; отключите ConnectionAffinity для маршрутов, которые намеренно смешивают источники."
+      },
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.proxy"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.ConnectionAffinity",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncExchange.Start",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "b30428fbcc28534e54dd1f044f1fb9490b074fbe",
+      "headline": {
+        "en": "Async connection creation can return nil without a fault",
+        "fr": "La création asynchrone peut renvoyer nil sans faute mémoire",
+        "zh": "异步连接创建返回 nil 时不再访问无效对象",
+        "ru": "Асинхронное создание соединения допускает nil без сбоя"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.net.async exits on a nil connection from ConnectionCreate, which TRtspOverHttpServer can return.",
+        "fr": "mormot.net.async quitte le traitement si ConnectionCreate retourne nil, un cas possible avec TRtspOverHttpServer.",
+        "zh": "ConnectionCreate 返回 nil 时 mormot.net.async 退出处理；TRtspOverHttpServer 可能返回 nil。",
+        "ru": "mormot.net.async прекращает обработку, если ConnectionCreate возвращает nil, как может сделать TRtspOverHttpServer."
+      },
+      "impact": {
+        "en": "A rejected async connection no longer causes a nil dereference in Delphi/FPC services on this path.",
+        "fr": "Sur ce chemin, une connexion asynchrone refusée ne provoque plus de déréférencement de nil dans les services Delphi/FPC.",
+        "zh": "此路径中，拒绝的异步连接不再导致 Delphi/FPC 服务解引用 nil。",
+        "ru": "Отклонённое асинхронное соединение на этом пути больше не приводит к обращению через nil в службах Delphi/FPC."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async"
+      ]
+    },
+    {
+      "sha": "40c2c56019befb3c36a31778d8a111aba43c12b4",
+      "headline": {
+        "en": "TLS accept time is counted from connection admission",
+        "fr": "Le délai TLS commence dès l’admission de la connexion",
+        "zh": "TLS 接收超时从连接准入开始计时",
+        "ru": "Отсчёт времени TLS начинается при допуске соединения"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TAsyncServer tracks an admission deadline; INetTls.AfterAccept passes it to OpenSSL and SChannel through the optional Deadline parameter. The change also reports LargeCacheBytes in the allocator status text.",
+        "fr": "TAsyncServer conserve l’échéance d’admission ; INetTls.AfterAccept la transmet à OpenSSL et SChannel via le paramètre facultatif Deadline. Le texte d’état de l’allocateur affiche aussi LargeCacheBytes.",
+        "zh": "TAsyncServer 记录准入截止时间；INetTls.AfterAccept 通过可选 Deadline 参数传给 OpenSSL 和 SChannel。分配器状态文本也显示 LargeCacheBytes。",
+        "ru": "TAsyncServer отслеживает срок с момента допуска; INetTls.AfterAccept передаёт его OpenSSL и SChannel через необязательный Deadline. В статусе аллокатора также выводится LargeCacheBytes."
+      },
+      "impact": {
+        "en": "Waiting for handshake processing consumes the same timeout budget as negotiation. Delphi/FPC implementors of INetTls must update AfterAccept.",
+        "fr": "L’attente de traitement consomme le même délai que la négociation. Les implémentations Delphi/FPC de INetTls doivent adapter AfterAccept.",
+        "zh": "等待握手处理会消耗与协商相同的超时预算。Delphi/FPC 的 INetTls 实现必须更新 AfterAccept。",
+        "ru": "Ожидание обработки расходует тот же лимит времени, что и согласование. Реализациям INetTls на Delphi/FPC нужно обновить AfterAccept."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Find custom INetTls implementations and add Deadline: Int64 as the final AfterAccept parameter. Preserve the supplied absolute monotonic deadline.",
+        "fr": "Repérer les implémentations de INetTls et ajouter Deadline: Int64 comme dernier paramètre de AfterAccept. Conserver l’échéance absolue fournie par l’horloge monotone.",
+        "zh": "查找自定义 INetTls 实现，将 Deadline: Int64 添加为 AfterAccept 最后一个参数，并保留传入的单调时钟绝对期限。",
+        "ru": "Найдите реализации INetTls и добавьте Deadline: Int64 последним параметром AfterAccept. Сохраняйте переданный абсолютный срок монотонных часов."
+      },
+      "units": [
+        "mormot.core.fpcx64mm",
+        "mormot.lib.openssl11",
+        "mormot.net.async",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "INetTls.AfterAccept",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "5d6425bb2edc89437f6767b416172e1999f8db0c",
+      "headline": {
+        "en": "Non-blocking TLS can switch read and write readiness across pollers",
+        "fr": "Le TLS non bloquant alterne lecture et écriture sur les différents pollers",
+        "zh": "非阻塞 TLS 可在不同轮询后端切换读写就绪",
+        "ru": "Неблокирующий TLS переключает чтение и запись на разных механизмах опроса"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "The async TLS path updates the current readiness mask for each handshake step. mormot.net.sock extends UpdateInterest support to poll and select alongside epoll, and the worker limits idle waits when negotiations are pending.",
+        "fr": "Le TLS asynchrone adapte le masque de disponibilité à chaque étape. mormot.net.sock étend UpdateInterest à poll et select en plus d’epoll, et le worker borne son attente lorsque des négociations sont en cours.",
+        "zh": "异步 TLS 路径按握手步骤更新就绪掩码。mormot.net.sock 将 UpdateInterest 从 epoll 扩展至 poll 和 select，协商挂起时工作线程限制空闲等待。",
+        "ru": "Асинхронный TLS обновляет маску готовности на каждом шаге. mormot.net.sock расширяет UpdateInterest с epoll на poll и select; при ожидающих согласованиях рабочий поток ограничивает время простоя."
+      },
+      "impact": {
+        "en": "Delphi/FPC async HTTPS listeners can continue a fragmented handshake without holding a worker through the peer’s idle period. Retest the TLS provider and socket backend actually used in production.",
+        "fr": "Les serveurs HTTPS asynchrones Delphi/FPC peuvent poursuivre une négociation fragmentée sans immobiliser un worker pendant l’attente du pair. Retester le moteur TLS et le backend réseau de production.",
+        "zh": "Delphi/FPC 异步 HTTPS 监听器可继续分片握手，而不在等待对端时占住工作线程。请复测生产实际使用的 TLS 提供程序与套接字后端。",
+        "ru": "Асинхронный HTTPS Delphi/FPC может продолжать фрагментированное согласование, не удерживая рабочий поток во время паузы клиента. Перепроверьте рабочий TLS-провайдер и сетевой бэкенд."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Check normal HTTPS, handshake timeout and steady-state request handling with each deployed TLS and polling backend.",
+        "fr": "Vérifier HTTPS, le délai de négociation et le traitement HTTP courant sur chaque moteur TLS et backend de polling déployé.",
+        "zh": "在部署的各 TLS 和轮询后端上检查正常 HTTPS、握手超时及常规请求处理。",
+        "ru": "Проверьте обычный HTTPS, тайм-аут согласования и обработку запросов на всех используемых TLS-провайдерах и механизмах опроса."
+      },
+      "units": [
+        "mormot.net.async",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TPollSockets.UpdateInterest",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "e0596facc888e8c750fe4a1607a01d809e0336a0",
+      "headline": {
+        "en": "TLS listeners expose a handshake timeout in milliseconds",
+        "fr": "Les écouteurs TLS exposent un délai de négociation en millisecondes",
+        "zh": "TLS 监听器公开以毫秒计的握手超时",
+        "ru": "У TLS-слушателя появился тайм-аут согласования в миллисекундах"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TNetTlsContext.AcceptTimeoutMS sets the initial handshake deadline before SNI selection. NetTlsAcceptDeadline uses a monotonic clock and treats zero as 5000 ms.",
+        "fr": "TNetTlsContext.AcceptTimeoutMS fixe l’échéance de la négociation initiale avant la sélection SNI. NetTlsAcceptDeadline utilise une horloge monotone et interprète zéro comme 5000 ms.",
+        "zh": "TNetTlsContext.AcceptTimeoutMS 在 SNI 选择前设置初始握手期限。NetTlsAcceptDeadline 使用单调时钟，零表示 5000 ms。",
+        "ru": "TNetTlsContext.AcceptTimeoutMS задаёт срок начального согласования до выбора SNI. NetTlsAcceptDeadline использует монотонные часы; ноль означает 5000 мс."
+      },
+      "impact": {
+        "en": "Delphi/FPC deployments can tune the timeout for new OpenSSL or SChannel handshakes. Existing negotiations keep their already computed deadline.",
+        "fr": "Les déploiements Delphi/FPC peuvent régler le délai des nouvelles négociations OpenSSL ou SChannel. Les négociations en cours gardent leur échéance.",
+        "zh": "Delphi/FPC 部署可调整新 OpenSSL 或 SChannel 握手的超时。正在进行的协商保留已计算的期限。",
+        "ru": "Сборки Delphi/FPC могут настроить срок для новых согласований OpenSSL или SChannel. Текущие согласования сохраняют уже рассчитанный срок."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Set AcceptTimeoutMS before accepting connections if the 5000 ms default is unsuitable.",
+        "fr": "Régler AcceptTimeoutMS avant l’acceptation des connexions si les 5000 ms par défaut ne conviennent pas.",
+        "zh": "若默认的 5000 ms 不合适，请在接受连接前设置 AcceptTimeoutMS。",
+        "ru": "Задайте AcceptTimeoutMS до приёма соединений, если значение 5000 мс не подходит."
+      },
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TNetTlsContext.AcceptTimeoutMS",
+          "change": "added"
+        },
+        {
+          "symbol": "NetTlsAcceptDeadline",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "5b268825c14744992264d2e23534cf9fc05d5e2d",
+      "headline": {
+        "en": "Incomplete SChannel negotiations close without a TLS shutdown exchange",
+        "fr": "Une négociation SChannel incomplète ferme sans échange de fin TLS",
+        "zh": "未完成的 SChannel 协商直接关闭，不进行 TLS 关闭交换",
+        "ru": "Незавершённое согласование SChannel закрывается без обмена завершения TLS"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "mormot.net.async avoids close_notify during partial TLS, ignores stale write notifications on the HTTP read path, and tightens accounting for pending TLS contexts.",
+        "fr": "mormot.net.async évite close_notify sur un TLS incomplet, ignore les notifications d’écriture périmées côté lecture HTTP et affine le comptage des contextes TLS en attente.",
+        "zh": "mormot.net.async 在 TLS 未完成时不发送 close_notify，避免陈旧写通知进入 HTTP 读取，并改进挂起 TLS 上下文计数。",
+        "ru": "mormot.net.async не отправляет close_notify при незавершённом TLS, игнорирует устаревшие уведомления записи в чтении HTTP и уточняет учёт ожидающих контекстов."
+      },
+      "impact": {
+        "en": "The Windows async HTTPS path can tear down stalled or rejected negotiations without waiting for a peer TLS shutdown. Later commits in the batch adjust polling and deadlines.",
+        "fr": "Le serveur HTTPS asynchrone sous Windows peut fermer une négociation bloquée ou refusée sans attendre une fin TLS du pair. Des commits suivants ajustent le polling et les délais.",
+        "zh": "Windows 异步 HTTPS 可清理挂起或被拒绝的协商，无须等待对端关闭 TLS；本批后续提交调整轮询及截止时间。",
+        "ru": "Асинхронный HTTPS в Windows закрывает зависшие или отклонённые согласования, не ожидая завершения TLS от клиента. Дальнейшие коммиты уточняют опрос и сроки."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.os",
+        "mormot.net.acme",
+        "mormot.net.async",
+        "mormot.net.server",
+        "mormot.net.sock"
+      ]
+    },
+    {
+      "sha": "92e6a3fdcc6a5e0b797d7d7445b6abe8c5ef3a11",
+      "headline": {
+        "en": "Windows SChannel begins asynchronous server handshakes",
+        "fr": "SChannel sous Windows amorce les négociations serveur asynchrones",
+        "zh": "Windows SChannel 开始支持异步服务端握手",
+        "ru": "SChannel в Windows получил начальную поддержку асинхронного согласования"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The SChannel implementation buffers partial ClientHello records and resumes handshake processing on IOCP readiness; mormot.net.async tracks TLS write waits.",
+        "fr": "SChannel conserve les fragments ClientHello et poursuit la négociation sur les événements IOCP ; mormot.net.async suit les attentes d’écriture TLS.",
+        "zh": "SChannel 缓存不完整的 ClientHello 记录，并在 IOCP 就绪时继续握手；mormot.net.async 跟踪 TLS 写入等待。",
+        "ru": "SChannel буферизует частичные записи ClientHello и продолжает согласование по IOCP; mormot.net.async отслеживает ожидание записи TLS."
+      },
+      "impact": {
+        "en": "This is an intermediate Windows implementation. Delphi/FPC backends should test the later same-edition handshake fixes rather than deploy this revision by itself.",
+        "fr": "Cette étape Windows est intermédiaire. Les services Delphi/FPC doivent tester les correctifs de négociation suivants dans la même édition plutôt que déployer cette révision seule.",
+        "zh": "这是 Windows 的中间实现。Delphi/FPC 后端应测试本期后续握手修复，而非单独部署此版本。",
+        "ru": "Это промежуточная реализация Windows. Для Delphi/FPC следует проверить последующие исправления согласования из того же выпуска, а не развёртывать эту ревизию отдельно."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TWinIocp.Unsubscribe",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "25a01cd08bbe5831ccc0e680cdedeabcafa59aa0",
+      "headline": {
+        "en": "OpenSSL starts async negotiation through a revised INetTls interface",
+        "fr": "OpenSSL mène la négociation asynchrone via une interface INetTls révisée",
+        "zh": "OpenSSL 通过更新的 INetTls 接口启动异步协商",
+        "ru": "OpenSSL запускает асинхронное согласование через обновлённый INetTls"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "INetTls adds GetAcceptState and an Async parameter to AfterAccept. The async listener advances supported handshakes on readiness events; at this revision SChannel still uses the synchronous fallback.",
+        "fr": "INetTls ajoute GetAcceptState et le paramètre Async à AfterAccept. Le serveur asynchrone avance sur les événements de disponibilité ; à cette révision SChannel reste synchrone.",
+        "zh": "INetTls 新增 GetAcceptState 和 AfterAccept 的 Async 参数。异步监听器依据就绪事件推进受支持的握手；此版本 SChannel 仍使用同步回退。",
+        "ru": "INetTls добавляет GetAcceptState и параметр Async в AfterAccept. Асинхронный слушатель продвигает поддерживаемые согласования по событиям готовности; SChannel на этой ревизии ещё синхронен."
+      },
+      "impact": {
+        "en": "OpenSSL-backed Delphi/FPC listeners can release workers between negotiation steps. Custom INetTls implementations must follow the interface, including the subsequent Deadline argument.",
+        "fr": "Les serveurs Delphi/FPC sous OpenSSL peuvent libérer leurs workers entre les étapes. Les implémentations INetTls personnalisées doivent suivre l’interface, y compris le paramètre Deadline ajouté ensuite.",
+        "zh": "使用 OpenSSL 的 Delphi/FPC 监听器可在协商步骤间释放工作线程。自定义 INetTls 实现必须遵循接口，包括后续新增的 Deadline 参数。",
+        "ru": "Слушатели Delphi/FPC на OpenSSL освобождают потоки между шагами. Собственным реализациям INetTls нужно соответствовать интерфейсу, включая добавленный позднее Deadline."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "action_detail": {
+        "en": "Search for INetTls implementors. Add GetAcceptState and match the edition-head AfterAccept signature; use tasUnsupported if the provider remains synchronous.",
+        "fr": "Rechercher les implémentations de INetTls. Ajouter GetAcceptState et reprendre la signature finale de AfterAccept ; utiliser tasUnsupported si le moteur reste synchrone.",
+        "zh": "查找 INetTls 实现。添加 GetAcceptState 并匹配本期最终 AfterAccept 签名；仍为同步的提供程序应使用 tasUnsupported。",
+        "ru": "Найдите реализации INetTls. Добавьте GetAcceptState и приведите AfterAccept к итоговой сигнатуре; используйте tasUnsupported у синхронного провайдера."
+      },
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "INetTls.GetAcceptState",
+          "change": "added"
+        },
+        {
+          "symbol": "TNetTlsAcceptState",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncServer.MaxTlsPending",
+          "change": "added"
+        },
+        {
+          "symbol": "TPollSockets.UpdateInterest",
+          "change": "added"
+        },
+        {
+          "symbol": "INetTls.AfterAccept",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "262b8a615237fd8bbff25df97436a806e2a507bb",
+      "headline": {
+        "en": "FPC server allocator reuses recently freed large blocks",
+        "fr": "L’allocateur serveur FPC réutilise les gros blocs libérés",
+        "zh": "FPC 服务端分配器复用近期释放的大块内存",
+        "ru": "Серверный аллокатор FPC переиспользует недавно освобождённые крупные блоки"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "FPCMM_LARGECACHE caches up to 64 blocks and 64 MiB total, with a 32 MiB limit per block. AllocMem clears reused memory; TMMStatus.LargeCacheBytes reports retained bytes.",
+        "fr": "FPCMM_LARGECACHE garde jusqu’à 64 blocs et 64 Mio au total, avec 32 Mio par bloc. AllocMem remet la mémoire réutilisée à zéro ; TMMStatus.LargeCacheBytes expose les octets conservés.",
+        "zh": "FPCMM_LARGECACHE 最多缓存 64 个块和 64 MiB，每块最多 32 MiB。AllocMem 将复用内存清零；TMMStatus.LargeCacheBytes 报告保留字节数。",
+        "ru": "FPCMM_LARGECACHE кеширует до 64 блоков и 64 МиБ суммарно, не более 32 МиБ на блок. AllocMem обнуляет переиспользуемую память; TMMStatus.LargeCacheBytes показывает удерживаемые байты."
+      },
+      "impact": {
+        "en": "FPCMM_SERVER enables the cache, unlike FPCMM_GUI. FPC x86-64 servers may reduce mapping churn in exchange for keeping memory mapped longer; Delphi is unaffected.",
+        "fr": "FPCMM_SERVER active le cache, contrairement à FPCMM_GUI. Les serveurs FPC x86-64 peuvent réduire les mappages répétés en gardant la mémoire mappée plus longtemps ; Delphi n’est pas concerné.",
+        "zh": "FPCMM_SERVER 启用缓存，FPCMM_GUI 不启用。FPC x86-64 服务可减少重复映射，代价是内存保持映射更久；Delphi 不受影响。",
+        "ru": "FPCMM_SERVER включает кеш, в отличие от FPCMM_GUI. Серверы FPC x86-64 могут реже отображать память, сохраняя блоки отображёнными дольше; Delphi не затронут."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "action_detail": {
+        "en": "Compare RSS and LargeCacheBytes under representative FPCMM_SERVER workload.",
+        "fr": "Comparer le RSS et LargeCacheBytes sous une charge FPCMM_SERVER représentative.",
+        "zh": "在有代表性的 FPCMM_SERVER 负载下比较 RSS 与 LargeCacheBytes。",
+        "ru": "Сравните RSS и LargeCacheBytes на типичной нагрузке FPCMM_SERVER."
+      },
+      "units": [
+        "mormot.core.fpcx64mm"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TMMStatus.LargeCacheBytes",
+          "change": "added"
+        }
+      ]
+    }
+  ]
+}
