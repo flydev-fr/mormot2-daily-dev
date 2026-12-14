@@ -1,0 +1,660 @@
+{
+  "schema": "mormot2-monitor/raw@1",
+  "analysis_schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-13",
+  "repo": "synopse/mORMot2",
+  "generated_at": "2026-12-14T03:41:45Z",
+  "range": {
+    "since": "2026-12-12T23:00:00Z",
+    "until": "2026-12-13T23:00:00Z",
+    "base_sha": "bc5906738bc3d13a6f5948450a80c13e787f98b3",
+    "head_sha": "b0fc5a722eb65388468721999e9a9c80a0555a09"
+  },
+  "version": {
+    "after": "2.4.18711",
+    "before": "2.4.18702"
+  },
+  "totals": {
+    "commits": 9,
+    "additions": 1044,
+    "deletions": 288
+  },
+  "commits": [
+    {
+      "sha": "b0fc5a722eb65388468721999e9a9c80a0555a09",
+      "short_sha": "b0fc5a72",
+      "subject": "net: fixed intermitent race at async connection",
+      "body": "- and also optimized the tests",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-13T19:04:21Z",
+      "url": "https://github.com/synopse/mORMot2/commit/b0fc5a722eb65388468721999e9a9c80a0555a09",
+      "parents": [
+        "b4b17e7c7deddf15e880460126228ff090130c5d"
+      ],
+      "stats": {
+        "additions": 82,
+        "deletions": 52,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18710\n+18711",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18710'\r\n+'2.4.18711'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 0,
+          "patch": "@@ -7849,6 +7849,16 @@ function THttpAsyncServerConnection.ResumeHttpRead(Buffered, CheckTls: boolean):\n   result := fOwner.fSockets.SetReadInterest('http resume', self, mode);\r\n   if not result then\r\n     ClearFlag(fHttpReadArmed);\r\n+  {$ifndef USE_WINIOCP}\r\n+  if result and\r\n+     (mode = psmReadOnce) and\r\n+     (fOwner.fThreadReadPoll <> nil) then\r\n+    // AfterWrite may add the first read subscription from the writer while\r\n+    // R0 is in its idle WaitForEver (no read sockets). epoll_ctl alone won't\r\n+    // wake that event; publish the subscription before waking R0, just as\r\n+    // TAsyncConnectionsSockets.SubscribeClientRead does.\r\n+    fOwner.fThreadReadPoll.fEvent.SetEvent;\r\n+  {$endif USE_WINIOCP}\r\n end;\r\n \r\n function ReadHttpInput(c: TAsyncConnection; ReadReady: boolean): TNetResult;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 70,
+          "deletions": 50,
+          "patch": "@@ -133,7 +133,6 @@   TNetworkProtocols = class(TSynTestCase)\n     bodystreamed, bodyhash: cardinal;\r\n     bodyseq: integer;\r\n     bodyeventlen: Int64;\r\n-    bodymemhandle: TConnectionAsyncHandle;\r\n     // for AsyncShutdown\r\n     shutdownsrv: THttpAsyncServer;\r\n     shutdownslow, shutdownrequests: integer;\r\n@@ -10387,8 +10386,30 @@ function TNetworkProtocols.DoBodyDownload(const aUrl, aMethod, aInHeaders,\n   LockedInc32(@bodystreamed); // increment last: the tests poll on this counter\r\n end;\r\n \r\n+type\r\n+  THttpBodyDownloadConnection = class(THttpAsyncServerConnection)\r\n+  protected\r\n+    function OnRead: TPollAsyncSocketOnReadWrite; override;\r\n+  public\r\n+    MemBodyHandle: TConnectionAsyncHandle;\r\n+    MemBodyReleased: boolean;\r\n+  end;\r\n+\r\n+function THttpBodyDownloadConnection.OnRead: TPollAsyncSocketOnReadWrite;\r\n+begin\r\n+  // AfterWrite has reset the HTTP state, but Prepare has not yet recycled\r\n+  // the previous request: check its body without racing the server thread.\r\n+  if (MemBodyHandle = Handle) and\r\n+     (fHttp.State = hrsGetCommand) and\r\n+     (fRequest <> nil) and\r\n+     (fRequest.Url = '/mem') then\r\n+    MemBodyReleased := fRequest.InContent = '';\r\n+  result := inherited OnRead;\r\n+end;\r\n+\r\n function TNetworkProtocols.DoBodyRequest(Ctxt: THttpServerRequestAbstract): cardinal;\r\n var\r\n+  conn: THttpBodyDownloadConnection;\r\n   ct: RawUtf8;\r\n   received: RawByteString;\r\n   fn: TFileName;\r\n@@ -10397,6 +10418,9 @@ function TNetworkProtocols.DoBodyRequest(Ctxt: THttpServerRequestAbstract): card\n   ms: TRawByteStringStream;\r\n   h: cardinal;\r\n begin\r\n+  conn := nil;\r\n+  if THttpServerRequest(Ctxt).Connection is THttpAsyncServerConnection then\r\n+    conn := THttpServerRequest(Ctxt).Connection as THttpBodyDownloadConnection;\r\n   result := HTTP_SUCCESS;\r\n   if Ctxt.Url = '/mem' then\r\n   begin\r\n@@ -10405,9 +10429,11 @@ function TNetworkProtocols.DoBodyRequest(Ctxt: THttpServerRequestAbstract): card\n     Check(Ctxt.InContentStream = nil, 'mem no stream');\r\n     h := crc32cHash(Ctxt.InContent);\r\n     CheckEqual(h, bodyhash, 'mem hash');\r\n-    if THttpServerRequest(Ctxt).Connection is THttpAsyncServerConnection then\r\n-      bodymemhandle := THttpAsyncServerConnection(\r\n-        THttpServerRequest(Ctxt).Connection).Handle;\r\n+    if conn <> nil then\r\n+    begin\r\n+      conn.MemBodyHandle := conn.Handle;\r\n+      conn.MemBodyReleased := false;\r\n+    end;\r\n   end\r\n   else if Ctxt.Url = '/pipe' then\r\n   begin\r\n@@ -10444,6 +10470,12 @@ function TNetworkProtocols.DoBodyRequest(Ctxt: THttpServerRequestAbstract): card\n   end\r\n   else\r\n   begin\r\n+    if (conn <> nil) and\r\n+       (Ctxt.Url = '/del') then\r\n+    begin\r\n+      CheckEqual(conn.MemBodyHandle, conn.Handle, 'mem keep-alive reused');\r\n+      Check(conn.MemBodyReleased, 'mem request body released');\r\n+    end;\r\n     // the body has been spooled into a local temporary file\r\n     CheckEqual(Ctxt.InContentType, STATICFILE_CONTENT_TYPE, 'static typ');\r\n     Check(FindNameValue(Ctxt.InHeaders, 'CONTENT-TYPE:', ct), 'headers typ');\r\n@@ -10662,7 +10694,7 @@ function TNetworkProtocols.DoOutStreamRequest(\n       exit;\r\n     end;\r\n     outpipe := TAsyncPipeStream.Create(THttpAsyncServer(req.Server).Async,\r\n-      req.AsyncHandle, 0, 64);\r\n+      req.AsyncHandle, 0, 512); // eight bufferfuls: enough readiness edges\r\n     outpipe.ExpectedSize := 4096;\r\n     reader := TAsyncPipeReadStream.Create;\r\n     reader.Pipe := outpipe;\r\n@@ -10809,17 +10841,27 @@ procedure TNetworkProtocols.DoHttpOutStream(Sender: TObject);\n       raw.SockSend(['GET ', url, ' HTTP/1.1']);\r\n       raw.SockSend(hosthead);\r\n       if url = '/pipe' then\r\n-        raw.SockSend('Range: bytes=0-9'); // non-blocking is always sequential\r\n+        raw.SockSend('Range: bytes=0-9') // non-blocking is always sequential\r\n+      else\r\n+        raw.SockSend('Range: bytes=0-63'); // ordinary range after pipe completion\r\n       raw.SockSend(['Connection: ', conn]);\r\n       raw.SockSendCRLF;\r\n       raw.SockSendFlush;\r\n     end;\r\n \r\n-    \n... [truncated, 6357 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "performance",
+        "severity": "medium"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.async"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "b4b17e7c7deddf15e880460126228ff090130c5d",
+      "short_sha": "b4b17e7c",
+      "subject": "net: added non-blocking TStream support in mormot.net.async",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-13T18:50:40Z",
+      "url": "https://github.com/synopse/mORMot2/commit/b4b17e7c7deddf15e880460126228ff090130c5d",
+      "parents": [
+        "1041bbe7a42a9e57cd73a92af261ddc53e7a026e"
+      ],
+      "stats": {
+        "additions": 448,
+        "deletions": 70,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18709\n+18710",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18709'\r\n+'2.4.18710'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 222,
+          "deletions": 35,
+          "patch": "@@ -397,6 +397,10 @@   TPollAsyncSockets = class\n     function WriteCore(connection: TPollAsyncConnection;\r\n       data: pointer; datalen: integer; timeout: integer;\r\n       closeOnFailure: boolean): boolean;\r\n+    // refill fWr after a drained write, with the ordinary direct-write loop\r\n+    function WriteAfterDrain(connection: TPollAsyncConnection): TPollAsyncSocketOnReadWrite;\r\n+    // caller owns the connection lock; a pending socket write keeps ownership\r\n+    function ResumeWrite(connection: TPollAsyncConnection): boolean;\r\n     function DoAfterWrite(const caller: ShortString;\r\n       connection: TPollAsyncConnection): TPollAsyncSocketOnReadWrite;\r\n     procedure ProcessWaitingWrite; // pending soWaitWrite\r\n@@ -668,6 +672,12 @@   TAsyncConnection = class(TPollAsyncConnection)\n     procedure DetachRelay(NotifyPair: boolean = true);\r\n     procedure UnlockRelay;\r\n     procedure DeferHttpRead(events: TPollSocketEvents);\r\n+    // enable handle-based continuations before publishing a pipe to its peer\r\n+    // - caller owns the (non-separate) connection lock\r\n+    function EnableResume: boolean;\r\n+    // executed in the existing worker pool, with the connection locked\r\n+    // - return false to close; a notification may be redundant\r\n+    function ProcessResume(Sender: TSynThread): boolean; virtual;\r\n     // called after TAsyncConnections.GetLastOperationIdleSeconds of no activity\r\n     // - Sender.Write() could be used to send e.g. a hearbeat frame\r\n     // - should finish quickly and be non-blocking\r\n@@ -974,6 +984,10 @@   TAsyncConnections = class(TLoggedThread)\n     // - never Write() within a cReadOnly lock: it may need ConnectionDelete()\r\n     function ConnectionFindAndLock(aHandle: TConnectionAsyncHandle;\r\n       aLock: TRWLockContext; aIndex: PInteger = nil): TAsyncConnection;\r\n+    /// schedule a continuation of an enabled connection on the reader pool\r\n+    // - no socket readiness is fabricated, and no endpoint lock is waited for\r\n+    // - repeated or stale notifications are harmless; the worker checks state\r\n+    procedure ResumeConnection(Handle: TConnectionAsyncHandle);\r\n     /// high-level access to a connection instance, from its handle\r\n     // - use efficient O(log(n)) binary search\r\n     // - this method won't keep the main Lock, but this class will ensure that\r\n@@ -1260,6 +1274,27 @@   THttpAsyncServerConnection = class;\n   THttpAsyncPortListener = class;\r\n   THttpAsyncExchange = class;\r\n \r\n+  /// a non-blocking pipe notifying connections of the existing async pool\r\n+  // - a zero handle denotes an endpoint managed by the caller\r\n+  // - the reader can be used as a known-length SetOutStream() response\r\n+  // with hosNonBlocking and the matching reader handle and owner\r\n+  // - keep the non-blocking options and abort on premature producer failure\r\n+  // - if ExpectedSize is set, it must agree with the announced body length\r\n+  // and Position must track bytes read, not bytes written\r\n+  // - an async writer endpoint must enable and implement ProcessResume()\r\n+  // - the caller owns this pipe and must keep it alive until both endpoints\r\n+  // are done; call Abort before releasing its TAsyncConnections owner\r\n+  TAsyncPipeStream = class(TPipeStreamAbstract)\r\n+  protected\r\n+    fOwner: TAsyncConnections;\r\n+    fEndpoint: array[boolean] of TConnectionAsyncHandle;\r\n+    procedure Notify(wr: boolean); override;\r\n+  public\r\n+    constructor Create(aOwner: TAsyncConnections;\r\n+      aReader, aWriter: TConnectionAsyncHandle;\r\n+      aBufSize: cardinal = 65536); reintroduce;\r\n+  end;\r\n+\r\n   /// abstract HTTP server or client connection to our non-blocking THttpAsyncServer\r\n   THttpAsyncConnection = class(TAsyncConnection)\r\n   protected\r\n@@ -1400,7 +1435,7 @@   THttpAsyncServerConnection = class(THttpAsyncConnection)\n     function ProcessHttpInput: TPollAsyncSocketOnReadWrite;\r\n     // caller owns the endpoint lock, and no new ordinary read is pending\r\n     function ResumeHttpRead(Buffered: boolean; CheckTls: boolean =\n... [truncated, 10729 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.http.pas",
+          "status": "modified",
+          "additions": 64,
+          "deletions": 32,
+          "patch": "@@ -394,14 +394,20 @@ procedure AddJsonWriterPropIP4(W: TTextWriter; const name: ShortString; ip4: poi\n   // return an 'Accept-Ranges: none' header instead - note that a\r\n   // TStreamWithNoSeek, or a stream raising on Position/Size, is detected as\r\n   // such by itself, so this option is only needed for other classes\r\n+  // - hosNonBlocking requires a known length and implies hosNoRange: Read()\r\n+  // must not block, 0 means no data yet, and a negative result means failure\r\n+  // (including premature EOF) - the producer must notify the async server\r\n+  // when data or failure becomes available, even after an empty Read()\r\n   THttpOutStreamOption = (\r\n     hosOwned,\r\n-    hosNoRange);\r\n+    hosNoRange,\r\n+    hosNonBlocking);\r\n   THttpOutStreamOptions = set of THttpOutStreamOption;\r\n \r\n   /// define THttpRequestContext.ProcessBody response\r\n   // - hrpSend should try to send the Dest buffer content\r\n-  // - hrpWait is returned in rfProgressiveStatic mode to wait for more data\r\n+  // - hrpWait is returned in rfProgressiveStatic or hosNonBlocking mode\r\n+  // to wait for more data (by polling or producer notification respectively)\r\n   // - hrpAbort needs to close the connection\r\n   // - hrpDone indicates that the whole body content has been sent\r\n   THttpRequestProcessBody = (\r\n@@ -457,13 +463,15 @@   THttpRequestContext = record\n     /// the current state of this HTTP context\r\n     State: THttpRequestState;\r\n     /// map the presence of some HTTP headers, retrieved during ParseHeader()\r\n-    HeaderFlags: THttpRequestHeaderFlags;\r\n+    HeaderFlags: THttpRequestHeaderFlags;        { 8-bit }\r\n     /// some flags used when sending the response\r\n-    ResponseFlags: THttpRequestResponseFlags;\r\n+    ResponseFlags: THttpRequestResponseFlags;    { 8-bit }\r\n     /// customize the HTTP process\r\n-    Options: THttpRequestOptions;\r\n+    Options: THttpRequestOptions;                { 8-bit }\r\n+    /// output stream options transferred by ContentFromStream()\r\n+    ContentStreamOptions: THttpOutStreamOptions; { 8-bit }\r\n     /// most used output headers as recognized by HeadAddCustom()\r\n-    HeadCustom: THttpHeaders;\r\n+    HeadCustom: THttpHeaders;                    { 32-bit }\r\n     /// could be set so that ParseHeader/GetTrimmed will intern RawUtf8 values\r\n     Interning: PRawUtf8InterningSlot;\r\n     /// will contain the first header line on client side\r\n@@ -613,8 +621,9 @@   THttpRequestContext = record\n     // origin of any 'Range: ' request; aLength is the content size in bytes\r\n     // - hosOwned does set rfContentStreamNeedFree, i.e. the stream is released\r\n     // by ProcessDone once the response has been sent\r\n-    // - hosNoRange serves no range: an 'Accept-Ranges: none' header is\r\n-    // returned instead, and any Range: request is ignored\r\n+    // - hosNoRange or hosNonBlocking serves no range: an 'Accept-Ranges: none'\r\n+    // header is returned instead, and any Range: request is ignored\r\n+    // - hosNonBlocking makes ProcessBody() return hrpWait on an empty Read()\r\n     // - returns HTTP_SUCCESS or HTTP_RANGENOTSATISFIABLE\r\n     function ContentFromStream(aStream: TStream; aStart, aLength: Int64;\r\n       aOptions: THttpOutStreamOptions): integer;\r\n@@ -1176,9 +1185,13 @@   THttpServerRequestAbstract = class\n     // - the body is not compressed, just like a static file is not\r\n     // - a stream supplying less bytes than announced aborts the response and\r\n     // closes the connection, once the headers have been sent\r\n-    // - a stream raising in Read() is not catched by the sending loop: as for\r\n-    // any ContentStream, it will abort the whole THttpAsyncServer write\r\n-    // thread, so a handler stream should return 0 rather than raise\r\n+    // - a handler stream should report a Read() failure without raising\r\n+    // - hosNonBlocking is for THttpAsyncServer only: aContentLength must be\r\n+    // supplied explicitly, no Position/Size/Seek is attempted, and a positive\r\n+    // Read() result supplies bytes, 0 means not ready yet, <\n... [truncated, 6003 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.server.pas",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 0,
+          "patch": "@@ -2403,6 +2403,15 @@ procedure THttpServerRequest.ProcessErrorMessage;\n \r\n procedure THttpServerRequest.ProcessOutStream(var Context: THttpRequestContext);\r\n begin\r\n+  if (hosNonBlocking in fOutContentStreamOpt) and\r\n+     (fConnectionAsyncHandle = 0) then\r\n+  begin\r\n+    // a blocking server has no producer-driven continuation\r\n+    OutContentStreamDiscard;\r\n+    fRespStatus := HTTP_SERVERERROR;\r\n+    fErrorMessage := 'Non-blocking output stream requires an async server';\r\n+    exit;\r\n+  end;\r\n   // hand a SetOutStream() body to the context, as ProcessStaticFile() does\r\n   if not StatusCodeIsSuccess(fRespStatus) then\r\n   begin\r\n@@ -2522,6 +2531,7 @@ function THttpServerRequest.SetupResponse(var Context: THttpRequestContext;\n       exclude(Context.ResponseFlags, rfContentStreamNeedFree);\r\n     end;\r\n     Context.ContentStream := nil;\r\n+    Context.ContentStreamOptions := [];\r\n     Context.ContentLength := 0;\r\n     Context.ResponseFlags := Context.ResponseFlags -\r\n       [rfAcceptRange, rfWantRange, rfRange, rfProgressiveStatic];\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 150,
+          "deletions": 1,
+          "patch": "@@ -10123,8 +10123,16 @@ procedure TNetworkProtocols.DoWinIocpDrain(Sender: TObject);\n   // how many TCountedStringStream have been released, to validate that\r\n   // SetOutStream(aOwned=true) does free the stream - and aOwned=false does not\r\n   outstreamfreed: integer;\r\n+  outpipe: TAsyncPipeStream; // borrowed by /pipe until its response completes\r\n \r\n type\r\n+  // a non-blocking TStream which is deliberately not a TPipeStreamAbstract\r\n+  TAsyncPipeReadStream = class(TStreamWithNoSeek)\r\n+  public\r\n+    Pipe: TAsyncPipeStream; // borrowed: the test owns the actual pipe\r\n+    function Read(var Buffer; Count: Longint): Longint; override;\r\n+  end;\r\n+\r\n   // a stream which does count its own destruction, from the server threads\r\n   TCountedStringStream = class(TRawByteStringStream)\r\n   public\r\n@@ -10201,6 +10209,11 @@   TBodyDownloadPipe = class(TPipeStream)\n     function Finish: RawByteString;\r\n   end;\r\n \r\n+function TAsyncPipeReadStream.Read(var Buffer; Count: Longint): Longint;\r\n+begin\r\n+  result := Pipe.Read(Buffer, Count);\r\n+end;\r\n+\r\n destructor TCountedStringStream.Destroy;\r\n begin\r\n   LockedInc32(@outstreamfreed); // released from the server thread\r\n@@ -10636,9 +10649,30 @@ function TNetworkProtocols.DoOutStreamRequest(\n var\r\n   ms: TNoSeekReadStream;\r\n   tmp: RawByteString;\r\n+  req: THttpServerRequest;\r\n+  reader: TAsyncPipeReadStream;\r\n begin\r\n   result := HTTP_SUCCESS;\r\n-  if Ctxt.Url = '/ram' then\r\n+  if Ctxt.Url = '/pipe' then\r\n+  begin\r\n+    req := Ctxt as THttpServerRequest;\r\n+    if not (req.Server is THttpAsyncServer) or (outpipe <> nil) then\r\n+    begin\r\n+      result := HTTP_SERVERERROR;\r\n+      exit;\r\n+    end;\r\n+    outpipe := TAsyncPipeStream.Create(THttpAsyncServer(req.Server).Async,\r\n+      req.AsyncHandle, 0, 64);\r\n+    outpipe.ExpectedSize := 4096;\r\n+    reader := TAsyncPipeReadStream.Create;\r\n+    reader.Pipe := outpipe;\r\n+    result := req.SetOutStream(reader, [hosOwned, hosNonBlocking],\r\n+      BINARY_CONTENT_TYPE, 4096);\r\n+  end\r\n+  else if Ctxt.Url = '/nonblocking' then\r\n+    result := Ctxt.SetOutStream(TRawByteStringStream.Create('123'),\r\n+      [hosOwned, hosNonBlocking], BINARY_CONTENT_TYPE, 3)\r\n+  else if Ctxt.Url = '/ram' then\r\n     // the regular case: a stream owned by the server, released once sent\r\n     Ctxt.SetOutStream(TCountedStringStream.Create(outdata), [hosOwned],\r\n       BINARY_CONTENT_TYPE)\r\n@@ -10762,6 +10796,82 @@ procedure TNetworkProtocols.DoHttpOutStream(Sender: TObject);\n     end;\r\n   end;\r\n \r\n+  procedure CheckAsyncPipe;\r\n+  var\r\n+    raw: TCrtSocket;\r\n+    line, headers, value: RawUtf8;\r\n+    data: RawByteString;\r\n+    pos, n: integer;\r\n+    deadline: Int64;\r\n+\r\n+    procedure SendGet(const url, conn: RawUtf8);\r\n+    begin\r\n+      raw.SockSend(['GET ', url, ' HTTP/1.1']);\r\n+      raw.SockSend(hosthead);\r\n+      if url = '/p\n... [truncated, 5449 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "medium"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.server"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "1041bbe7a42a9e57cd73a92af261ddc53e7a026e",
+      "short_sha": "1041bbe7",
+      "subject": "core: new TPipeStreamAbstract class",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-13T17:17:32Z",
+      "url": "https://github.com/synopse/mORMot2/commit/1041bbe7a42a9e57cd73a92af261ddc53e7a026e",
+      "parents": [
+        "3fcb600ed9f304480acde2d78c98ef2a09652c89"
+      ],
+      "stats": {
+        "additions": 190,
+        "deletions": 44,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.threads.pas",
+          "status": "modified",
+          "additions": 118,
+          "deletions": 42,
+          "patch": "@@ -1902,23 +1902,29 @@ procedure ThreadCountAdjust(var aThreadPoolCount: integer);\n   /// define TPipeStream optional behavior\r\n   TPipeStreamOptions = set of TPipeStreamOption;\r\n \r\n-  /// a TStream which transmits its Write() method buffer into its blocking Read()\r\n+  /// abstract TStream which transmits its Write() method into its Read()\r\n   // - used e.g. to efficiently synchronize/pipe data between two threads,\r\n   // as exactly one producer/Write thread and one consumer/Read thread\r\n   // - purpose is to replace e.g. a TFileStream with some asynchronous source\r\n   // of data, e.g. a HTTP request made in its background thread\r\n-  TPipeStream = class(TStreamWithNoSeek)\r\n+  // - descendants supply their own notification/waiting mechanism\r\n+  TPipeStreamAbstract = class(TStreamWithNoSeek)\r\n   protected\r\n-    fLock: TLightLock;  // enough to protect MoveFast + TSynEvent.ResetEvent\r\n+    fLock: TLightLock;  // protects MoveFast + ResetNotify\r\n+    fOptions: TPipeStreamOptions;\r\n     fBuffer: PAnsiChar; // =nil after Close\r\n     fBufferSize, fPending: integer;\r\n     fReadPos, fWritePos: integer;\r\n     fReadTimeout, fWriteTimeout: cardinal;\r\n-    fCanRead: TSynEvent;\r\n-    fCanWrite: TSynEvent;\r\n-    fOptions: TPipeStreamOptions;\r\n     fOnClose: TNotifyEvent;\r\n     fCallingThread: array[{wr=}boolean] of TThreadID;\r\n+    // wr=false for the reader, wr=true for the writer\r\n+    // called outside fLock on readiness transitions or Abort; should not raise\r\n+    procedure Notify(wr: boolean); virtual; abstract;\r\n+    // called within fLock before checking/consuming the available data/space\r\n+    procedure ResetNotify(wr: boolean); virtual;\r\n+    // called outside fLock; default false means no blocking wait\r\n+    function WaitNotify(wr: boolean): boolean; virtual;\r\n     procedure CheckCallingThread(wr: boolean);\r\n     function DoClose(wr: boolean): integer;\r\n     function GetSize: Int64; override;\r\n@@ -1928,24 +1934,25 @@   TPipeStream = class(TStreamWithNoSeek)\n     constructor Create(aBufSize: cardinal = 65536); reintroduce;\r\n     /// finalize this instance and its buffer\r\n     // - both producer/consumer threads should not use this instance from now on\r\n+    // - descendants must call Abort before releasing notification resources\r\n     destructor Destroy; override;\r\n     /// abort/close any blocking Read/Write process\r\n     // - as eventually called by Destroy - so you should not have to call this\r\n     // method, unless you want to break both Read() and Write() blocking methods\r\n     // - will force Read() and Write() to return -1 from now on or raise exception\r\n     procedure Abort; virtual;\r\n     /// read up to Count bytes waiting for data sent on Write()\r\n-    // - this method blocks when the internal buffer is empty (Pending = 0)\r\n+    // - this method may block when the internal buffer is empty (Pending = 0)\r\n     // - may return less than Count bytes if there is some data in the buffer\r\n-    // - return 0 if aReadTimeout has been reached or psoReadNonBlocking was set\r\n+    // - return 0 if no data is available in non-blocking mode or on timeout\r\n     // - return -1 or raise exception if the pipe has been invalidated by Abort\r\n     // - by default, TPipeStream.Position/Size reflect the total number of bytes\r\n     // from Read(), unless the psoWritePosition option is set\r\n     function Read(var Buffer; Count: Longint): Longint; override;\r\n     /// send Count bytes to the corresponding Read() on the other side of pipe\r\n-    // - blocks when the internal buffer is full, until Count bytes are sent\r\n-    // - write less than Count bytes only if aWriteTimeout has been reached,\r\n-    // or if psoWritePartial/psoWriteNonBlocking options have been set\r\n+    // - may block when the internal buffer is full, until Count bytes are sent\r\n+    // - may write less than Count bytes in non-blocking mode, on timeout,\r\n+    // or if psoWritePartial has been set\r\n     // - return -1 or raise exception if the pipe has been invalidated by Abort\r\n   \n... [truncated, 8003 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18708\n+18709",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18708'\r\n+'2.4.18709'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 70,
+          "deletions": 0,
+          "patch": "@@ -1808,6 +1808,14 @@ procedure TTestCoreBase.TDynArrayHashedSlow(Context: TObject);\n end;\r\n \r\n type\r\n+  TTestPipeStream = class(TPipeStreamAbstract)\r\n+  public\r\n+    Notifications: array[boolean] of integer;\r\n+    NotifyLocked: boolean;\r\n+  protected\r\n+    procedure Notify(wr: boolean); override;\r\n+  end;\r\n+\r\n   TPipeThread = class(TLoggedThread)\r\n   protected\r\n     Pipe: TPipeStream;\r\n@@ -1858,9 +1866,19 @@ procedure TPipeThread.DoExecute;\n   end;\r\n end;\r\n \r\n+procedure TTestPipeStream.Notify(wr: boolean);\r\n+begin\r\n+  inc(Notifications[wr]);\r\n+  if fLock.TryLock then\r\n+    fLock.UnLock\r\n+  else\r\n+    NotifyLocked := true;\r\n+end;\r\n+\r\n procedure TTestCoreBase.TStreamSlow(Context: TObject);\r\n var\r\n   P: TPipeStream;\r\n+  A: TTestPipeStream;\r\n   R, W: TPipeThread;\r\n   s1, s2: TStream;\r\n   S, D: RawUtf8;\r\n@@ -1872,6 +1890,58 @@ procedure TTestCoreBase.TStreamSlow(Context: TObject);\n   tmp: TBuffer1K; // small 1K buffer to stress (should be e.g. 64KB in practice)\r\n begin\r\n   S := RandomAnsi7(100000);\r\n+  // same ring buffer without any TSynEvent: asynchronous readiness edges\r\n+  A := TTestPipeStream.Create(8);\r\n+  try\r\n+    A.Options := [psoReadNonBlocking, psoWriteNonBlocking];\r\n+    CheckEqual(A.Read(tmp, SizeOf(tmp)), 0, 'empty pipe');\r\n+    CheckEqual(A.Notifications[false], 0);\r\n+    CheckEqual(A.Write(pointer(S)^, 3), 3);\r\n+    CheckEqual(A.Notifications[false], 1, 'empty -> readable');\r\n+    CheckEqual(A.Write(PAnsiChar(pointer(S))[3], 8), 5, 'partial write');\r\n+    CheckEqual(A.Notifications[false], 1, 'already readable');\r\n+    CheckEqual(A.Pending, A.Capacity);\r\n+    CheckEqual(A.Write(PAnsiChar(pointer(S))[8], 1), 0, 'full pipe');\r\n+    CheckEqual(A.Read(tmp, 5), 5);\r\n+    CheckEqual(crc32c(0, @tmp, 5), crc32c(0, pointer(S), 5));\r\n+    CheckEqual(A.Notifications[true], 1, 'full -> writable');\r\n+    CheckEqual(A.Read(tmp, 1), 1);\r\n+    CheckEqual(crc32c(0, @tmp, 1), crc32c(0, PAnsiChar(pointer(S)) + 5, 1));\r\n+    CheckEqual(A.Notifications[true], 1, 'already writable');\r\n+    CheckEqual(A.Write(PAnsiChar(pointer(S))[8], 6), 6, 'wrap around');\r\n+    CheckEqual(A.Read(tmp, SizeOf(tmp)), 8);\r\n+    CheckEqual(crc32c(0, @tmp, 8), crc32c(0, PAnsiChar(pointer(S)) + 6, 8));\r\n+    CheckEqual(A.Notifications[true], 2);\r\n+    CheckEqual(A.Pending, 0);\r\n+    CheckEqual(A.Position, 14);\r\n+    CheckEqual(A.Read(tmp, SizeOf(tmp)), 0);\r\n+    CheckEqual(A.Write(PAnsiChar(pointer(S))[14], 1), 1);\r\n+    CheckEqual(A.Notifications[false], 2, 'readable again');\r\n+    A.Abort;\r\n+    Check(A.Closed);\r\n+    CheckEqual(A.Notifications[false], 3, 'abort reader');\r\n+    CheckEqual(A.Notifications[true], 3, 'abort writer');\r\n+    CheckEqual(A.Read(tmp, 1), -1);\r\n+    CheckEqual(A.Write(tmp, 1), -1);\r\n+    A.Abort;\r\n+    CheckEqual(A.Notifications[false], 3, 'idempotent abort');\r\n+    CheckEqual(A.Notifications[true], 3);\r\n+    Check(not A.NotifyLocked, 'notifications outside the pipe lock');\r\n+  finally\r\n+    A.Free;\r\n+  end;\r\n+  // without non-blocking options the default WaitNotify() still never waits\r\n+  A := TTestPipeStream.Create(8);\r\n+  try\r\n+    CheckEqual(A.Read(tmp, 1), 0);\r\n+    CheckEqual(A.Write(pointer(S)^, 9), 8);\r\n+    CheckEqual(A.Write(tmp, 1), 0);\r\n+    A.ExpectedSize := 8;\r\n+    CheckEqual(A.Read(tmp, SizeOf(tmp)), 8);\r\n+    CheckEqual(A.Read(tmp, 1), 0, 'expected size reached');\r\n+  finally\r\n+    A.Free; // also tests implicit Abort in the abstract destructor\r\n+  end;\r\n   // validate TBufferedStreamReader\r\n   D := S;\r\n   s1 := TRawByteStringStream.Create(S);\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.threads"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "3fcb600ed9f304480acde2d78c98ef2a09652c89",
+      "short_sha": "3fcb600e",
+      "subject": "net: minor memory optimization",
+      "body": "- and corresponding regression tests",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-13T14:33:58Z",
+      "url": "https://github.com/synopse/mORMot2/commit/3fcb600ed9f304480acde2d78c98ef2a09652c89",
+      "parents": [
+        "bf41adc73192c9d26277dcce8d71624f58ae4194"
+      ],
+      "stats": {
+        "additions": 81,
+        "deletions": 13,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.fpcx64mm.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 3,
+          "patch": "@@ -1751,13 +1751,13 @@ function AllocateLargeBlockFromCache(size, blocksize: PtrUInt): pointer;\n   i := LargeCacheCount;\r\n   cache := @LargeCache[i];\r\n   repeat\r\n-    dec(cache);\r\n-    dec(i); // the most recently released is more likely to be in the CPU cache\r\n-    if i < 0 then\r\n+    if i = 0 then\r\n     begin\r\n       LargeBlocksLocked := false;\r\n       exit;\r\n     end;\r\n+    dec(cache);\r\n+    dec(i); // the most recently released is more likely to be in the CPU cache\r\n   until (cache^.Size >= blocksize) and\r\n         (cache^.Size <= size);\r\n   new := cache^.Header;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18707\n+18708",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18707'\r\n+'2.4.18708'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -7967,6 +7967,8 @@ function THttpAsyncServerConnection.AfterWrite: TPollAsyncSocketOnReadWrite;\n     exit; // return soClose\r\n   end;\r\n   // state = hrsResponseDone: whole headers (+ body) outgoing content were sent\r\n+  if fRequest <> nil then\r\n+    fRequest.InContent := ''; // don't keep the completed input body on keep-alive\r\n   if acoVerboseLog in fOwner.fOptions then\r\n     fOwner.DoLog(sllTrace, 'AfterWrite Done=% ContentLength=% Wr=% Flags=%',\r\n       [fRespStatus, fHttp.ContentLength, fWr.Len, ToText(fHttp.HeaderFlags)], self);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.http.pas",
+          "status": "modified",
+          "additions": 23,
+          "deletions": 6,
+          "patch": "@@ -4562,6 +4562,8 @@ function THttpRequestContext.CompressContentAndFinalizeHead(\n \r\n function THttpRequestContext.ProcessBody(var Dest: TRawByteStringBuffer;\r\n   MaxSize: PtrInt): THttpRequestProcessBody;\r\n+var\r\n+  buf: PRawByteStringBuffer;\r\n begin\r\n   result := hrpAbort;\r\n   // send in the background up to MaxSize (128/256KB typical) content\r\n@@ -4571,12 +4573,19 @@ function THttpRequestContext.ProcessBody(var Dest: TRawByteStringBuffer;\n     exit; // paranoid abort on server logic failure\r\n   if ContentStream <> nil then\r\n   begin\r\n-    Process.Reserve(MaxSize);\r\n-    MaxSize := ContentStream.Read(Process.Buffer^, MaxSize);\r\n+    // read straight into the reusable sending buffer when it is empty\r\n+    buf := @Dest;\r\n+    if Dest.Len <> 0 then\r\n+      buf := @Process; // preserve any pending output\r\n+    buf^.Reserve(MaxSize + 32);\r\n+    MaxSize := ContentStream.Read(buf^.Buffer^, MaxSize);\r\n     if MaxSize <= 0 then\r\n       exit; // unexpected EOF (e.g. file truncated meanwhile): abort, since\r\n             // returning hrpSend would loop forever on this missing content\r\n-    Dest.Append(Process.Buffer, MaxSize);\r\n+    if buf = @Dest then\r\n+      Dest.Len := MaxSize\r\n+    else\r\n+      Dest.Append(buf^.Buffer, MaxSize);\r\n   end\r\n   else\r\n   begin\r\n@@ -4591,6 +4600,7 @@ function THttpRequestContext.ProcessBody(Source: THandle;\n   var Dest: TRawByteStringBuffer; MaxSize: PtrInt): THttpRequestProcessBody;\r\n var\r\n   offs, avail: Int64;\r\n+  buf: PRawByteStringBuffer;\r\n begin\r\n   result := hrpAbort;\r\n   // check current state of the progressive/partial file\r\n@@ -4638,16 +4648,23 @@ function THttpRequestContext.ProcessBody(Source: THandle;\n     MaxSize := ContentLength;\r\n   if MaxSize <= 0 then\r\n     exit; // paranoid abort on server logic failure\r\n-  Process.Reserve(MaxSize);\r\n-  MaxSize := FileRead(Source, Process.Buffer^, MaxSize);\r\n+  // same direct read as the TStream overload, with an append fallback\r\n+  buf := @Dest;\r\n+  if Dest.Len <> 0 then\r\n+    buf := @Process;\r\n+  buf^.Reserve(MaxSize + 32);\r\n+  MaxSize := FileRead(Source, buf^.Buffer^, MaxSize);\r\n   if MaxSize <= 0 then\r\n   begin\r\n     if MaxSize = 0 then\r\n       result := hrpWait;\r\n     exit;\r\n   end;\r\n   inc(fProgressivePosition, MaxSize);\r\n-  Dest.Append(Process.Buffer, MaxSize);\r\n+  if buf = @Dest then\r\n+    Dest.Len := MaxSize\r\n+  else\r\n+    Dest.Append(buf^.Buffer, MaxSize);\r\n   dec(ContentLength, MaxSize);\r\n   result := hrpSend;\r\n end;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 51,
+          "deletions": 2,
+          "patch": "@@ -133,6 +133,7 @@   TNetworkProtocols = class(TSynTestCase)\n     bodystreamed, bodyhash: cardinal;\r\n     bodyseq: integer;\r\n     bodyeventlen: Int64;\r\n+    bodymemhandle: TConnectionAsyncHandle;\r\n     // for AsyncShutdown\r\n     shutdownsrv: THttpAsyncServer;\r\n     shutdownslow, shutdownrequests: integer;\r\n@@ -9752,12 +9753,26 @@ procedure TNetworkProtocols.HTTP;\n   try\r\n     ctx.ContentStream := ms;\r\n     ctx.ContentLength := 8; // claim 3 bytes more than the stream can supply\r\n-    dest.Reset;\r\n+    ctx.Process.Clear;\r\n+    dest.Clear;\r\n+    dest.Reserve(1024);\r\n     Check(ctx.ProcessBody(dest, 100) = hrpSend, 'body avail');\r\n     CheckEqual(dest.Len, 5, 'body avail len');\r\n+    CheckEqual(dest.Capacity, 1024, 'body reused destination');\r\n+    CheckEqual(ctx.Process.Capacity, 0, 'body no scratch buffer');\r\n+    dest.AsText(s);\r\n+    CheckEqual(s, '12345', 'body direct content');\r\n     dest.Reset;\r\n     Check(ctx.ProcessBody(dest, 100) = hrpAbort, 'body eof aborts');\r\n     CheckEqual(dest.Len, 0, 'body eof len');\r\n+    // a nonempty destination must preserve its already queued output\r\n+    ms.Position := 0;\r\n+    ctx.ContentLength := 5;\r\n+    dest.Append('prefix');\r\n+    Check(ctx.ProcessBody(dest, 100) = hrpSend, 'body append');\r\n+    dest.AsText(s);\r\n+    CheckEqual(s, 'prefix12345', 'body append content');\r\n+    CheckEqual(ctx.ContentLength, 0, 'body append done');\r\n   finally\r\n     ctx.ContentStream := nil;\r\n     ms.Free;\r\n@@ -10377,6 +10392,9 @@ function TNetworkProtocols.DoBodyRequest(Ctxt: THttpServerRequestAbstract): card\n     Check(Ctxt.InContentStream = nil, 'mem no stream');\r\n     h := crc32cHash(Ctxt.InContent);\r\n     CheckEqual(h, bodyhash, 'mem hash');\r\n+    if THttpServerRequest(Ctxt).Connection is THttpAsyncServerConnection then\r\n+      bodymemhandle := THttpAsyncServerConnection(\r\n+        THttpServerRequest(Ctxt).Connection).Handle;\r\n   end\r\n   else if Ctxt.Url = '/pipe' then\r\n   begin\r\n@@ -15529,11 +15547,16 @@ procedure TNetworkProtocols.DoHttpChunkTrailers(Sender: TObject);\n   end;\r\n end;\r\n \r\n+type\r\n+  THttpBodyDownloadConnection = class(THttpAsyncServerConnection);\r\n+\r\n procedure TNetworkProtocols.DoHttpBodyDownload(Sender: TObject);\r\n var\r\n   srv: THttpServerSocketGeneric;\r\n   clt: THttpClientSocket;\r\n   raw: TCrtSocket;\r\n+  conn: THttpBodyDownloadConnection;\r\n+  completed: boolean;\r\n   fam, status, prev, n, endsec: cardinal;\r\n   body8mb: RawByteString;\r\n   mp, ok, hosthead, mpct, mptext, mptrunc, cmd: RawUtf8;\r\n@@ -15579,10 +15602,36 @@ procedure TNetworkProtocols.DoHttpBodyDownload(Sender: TObject);\n           // the spool file should be deleted just after the request processing\r\n           WaitDeleted(bodyfile, 'big file deletion');\r\n           // in-memory fallback when the event returns nil\r\n-          status := clt.Post('/mem', body8mb, bodytype);\r\n+          bodymemhandle := 0;\r\n+          status := clt.Post('/mem', body8mb, bodytype, {keepalive=}30000);\r\n           CheckEqual(status, HTTP_SUCCESS, 'mem status');\r\n           CheckEqual(clt.Content, ok, 'mem resp');\r\n           CheckEqual(bodystreamed, prev + 1, 'mem not streamed');\r\n+          if (fam <> 0) and Check(bodymemhandle <> 0, 'mem handle') then\r\n+          begin\r\n+            // the client may receive the last byte before AfterWrite finishes\r\n+            endsec := GetTickSec + 5;\r\n+            completed := false;\r\n+            repeat\r\n+              conn := THttpAsyncServer(srv).Async.ConnectionFindAndWaitLock(\r\n+                bodymemhandle, false, 100);\r\n+              if conn <> nil then\r\n+              try\r\n+                if conn.Http.State = hrsGetCommand then\r\n+                begin\r\n+                  completed := true;\r\n+                  if Check(conn.fRequest <> nil, 'mem request') then\r\n+                    CheckEqual(length(conn.fRequest.InContent), 0,\r\n+                      'mem request body released');\r\n+                end;\r\n+              finally\r\n+                conn.UnLock(false);\r\n+              end;\r\n+       \n... [truncated, 376 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "performance",
+        "severity": "high"
+      },
+      "areas": [
+        "Network",
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.fpcx64mm",
+        "mormot.net.async",
+        "mormot.net.http"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "bf41adc73192c9d26277dcce8d71624f58ae4194",
+      "short_sha": "bf41adc7",
+      "subject": "core: make FPCMM_LARGECACHE opt-in rather than automatically enabled by FPCMM_SERVER",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-13T14:17:35Z",
+      "url": "https://github.com/synopse/mORMot2/commit/bf41adc73192c9d26277dcce8d71624f58ae4194",
+      "parents": [
+        "2706d655d2e85377f5642a1e9b39b33f5a74c3f3"
+      ],
+      "stats": {
+        "additions": 31,
+        "deletions": 23,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.fpcx64mm.pas",
+          "status": "modified",
+          "additions": 29,
+          "deletions": 21,
+          "patch": "@@ -62,13 +62,13 @@\n // target a multi-threaded service on a modern CPU (default)\r\n // - define FPCMM_DEBUG, FPCMM_ASSUMEMULTITHREAD, FPCMM_ERMS, FPCMM_TINYPERTHREAD\r\n // and FPCMM_MEDIUMTOLARGE unless FPCMM_MEDIUMPERTHREAD is active\r\n-// - define FPCMM_LARGECACHE to reuse the released large blocks\r\n // - currently mormot2tests run with no contention when FPCMM_SERVER is set :)\r\n {$define FPCMM_SERVER}\r\n \r\n // increase FPCMM_SERVER settings for more aggressive multi-threaded process\r\n // - tiny blocks will up to 256 bytes (instead of 128 bytes);\r\n // - will enable FPCMM_SMALLNOTWITHMEDIUM to reduce medium sleeps.\r\n+// - define FPCMM_LARGECACHE to reuse the released large blocks\r\n {.$define FPCMM_BOOST}\r\n \r\n // target high-end CPU/process when FPCMM_SERVER/FPCMM_BOOST are not enough\r\n@@ -157,9 +157,7 @@\n // - up to 64 blocks and 64MB are kept, each of 32MB at most, and the most\r\n // recently released block is reused, if not bigger than twice the request\r\n // - a growing ReallocMem() also tries those blocks before calling mremap()\r\n-// - defined for FPCMM_SERVER: ex/lang-cmp returning 8MB responses to 50\r\n-// connections on Linux went from 900 to 2100 requests per second (2300 with\r\n-// the libc MM), and its peak RSS from 430MB to 460MB (1050MB with the libc MM)\r\n+// - defined for FPCMM_BOOST since up to 64MB of memory is never released\r\n {.$define FPCMM_LARGECACHE}\r\n \r\n // use the current thread id to identify one of 4 user-medium arenas\r\n@@ -228,14 +226,14 @@ interface\n   {$ifdef FPCMM_BOOST}\r\n     {$define FPCMM_SERVER}\r\n     {$define FPCMM_SMALLNOTWITHMEDIUM}\r\n+    {$define FPCMM_LARGECACHE}    // munmap + mmap + page faults do not scale\r\n     {$define FPCMM_LARGEBIGALIGN} // bigger blocks implies less reallocation\r\n   {$endif FPCMM_BOOST}\r\n   {$ifdef FPCMM_SERVER}\r\n     {$define FPCMM_DEBUG}\r\n     {$define FPCMM_ASSUMEMULTITHREAD}\r\n     {$define FPCMM_ERMS}\r\n     {$define FPCMM_TINYPERTHREAD} // thread affinity matters with a few threads\r\n-    {$define FPCMM_LARGECACHE}    // munmap + mmap + page faults do not scale\r\n     {$ifndef FPCMM_MEDIUMPERTHREAD}\r\n       {$define FPCMM_MEDIUMTOLARGE} // mmap is better than sleeping\r\n     {$endif FPCMM_MEDIUMPERTHREAD}\r\n@@ -1226,6 +1224,14 @@   TLargeBlockHeader = record\n     BlockSizeAndFlags: PtrUInt;\r\n   end;\r\n \r\n+  {$ifdef FPCMM_LARGECACHE}\r\n+  PLargeCacheBlock = ^TLargeCacheBlock;\r\n+  TLargeCacheBlock = record\r\n+    Header: PLargeBlockHeader;\r\n+    Size: PtrUInt;\r\n+  end;\r\n+  {$endif FPCMM_LARGECACHE}\r\n+\r\n const\r\n   BlockHeaderSize            = SizeOf(pointer);\r\n   SmallBlockPoolHeaderSize   = SizeOf(TSmallBlockPoolHeader);\r\n@@ -1270,10 +1276,7 @@   TLargeBlockHeader = record\n   // released large blocks, oldest first - protected by LargeBlocksLocked\r\n   // - Size is stored so that the lookup won't touch any (cold) block header\r\n   LargeCacheCount: PtrInt;\r\n-  LargeCache: array[0 .. LargeCacheMaxCount - 1] of record\r\n-    Header: PLargeBlockHeader;\r\n-    Size: PtrUInt;\r\n-  end;\r\n+  LargeCache: array[0 .. LargeCacheMaxCount - 1] of TLargeCacheBlock;\r\n   {$endif FPCMM_LARGECACHE}\r\n \r\n \r\n@@ -1735,8 +1738,9 @@ procedure LinkLargeBlock(new: PLargeBlockHeader); inline;\n \r\n function AllocateLargeBlockFromCache(size, blocksize: PtrUInt): pointer;\r\n var\r\n-  i: PtrInt;\r\n+  i, n: PtrInt;\r\n   new: PLargeBlockHeader;\r\n+  cache: PLargeCacheBlock;\r\n begin\r\n   result := nil;\r\n   if LargeCacheCount = 0 then\r\n@@ -1745,23 +1749,25 @@ function AllocateLargeBlockFromCache(size, blocksize: PtrUInt): pointer;\n   inc(size, size + (LargeBlockHeaderSize + BlockHeaderSize));\r\n   LockLargeBlocks;\r\n   i := LargeCacheCount;\r\n+  cache := @LargeCache[i];\r\n   repeat\r\n+    dec(cache);\r\n     dec(i); // the most recently released is more likely to be in the CPU cache\r\n     if i < 0 then\r\n     begin\r\n       LargeBlocksLocked := false;\r\n       exit;\r\n     end;\r\n-  until (LargeCache[i].Size >= blocksize) and\r\n-        (LargeCache[i].Size <= size);\r\n-  new := LargeCache[i].Header;\r\n-  dec(HeapStatus.LargeCacheBytes, Lar\n... [truncated, 1411 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18706\n+18707",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18706'\r\n+'2.4.18707'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.fpcx64mm"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "2706d655d2e85377f5642a1e9b39b33f5a74c3f3",
+      "short_sha": "2706d655",
+      "subject": "net: reduce memory allocation during proxy",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-13T14:14:29Z",
+      "url": "https://github.com/synopse/mORMot2/commit/2706d655d2e85377f5642a1e9b39b33f5a74c3f3",
+      "parents": [
+        "be9bdd5f08e109eb9c8ff848603c330b3e5b862b"
+      ],
+      "stats": {
+        "additions": 9,
+        "deletions": 10,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18705\n+18706",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18705'\r\n+'2.4.18706'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 7,
+          "patch": "@@ -3239,7 +3239,9 @@ function TPollAsyncSockets.DoAfterWrite(const caller: ShortString;\n           if fDebugLog <> nil then\r\n             fDebugLog.Add.Log(sllTrace, '% % closed by AfterWrite handle=%',\r\n               [caller, pointer(connection.fSocket), connection.Handle], self);\r\n-          connection.fWr.Clear;\r\n+          // keep drained storage for the existing connection instance GC\r\n+          if connection.fWr.Len <> 0 then\r\n+            connection.fWr.Clear;\r\n         end;\r\n       soWaitWrite:\r\n         ObjArrayAdd(fWaitingWrite.Items, connection,\r\n@@ -3503,11 +3505,8 @@ procedure TAsyncConnectionRelay.SendPending(aOwner: TAsyncConnections;\n     begin\r\n       posted := false;\r\n       try\r\n-        if endpoint.fWr.Capacity <> ASYNC_RELAY_SLOT_SIZE then\r\n-        begin\r\n-          endpoint.fWr.Clear;\r\n-          endpoint.fWr.Reserve(ASYNC_RELAY_SLOT_SIZE);\r\n-        end;\r\n+        // reserve never shrinks: append needs 32 bytes of extra capacity\r\n+        endpoint.fWr.Reserve(ASYNC_RELAY_SLOT_SIZE + 32);\r\n         endpoint.fWr.Append(data, count);\r\n         endpoint.SetFlag(fRelayWriting);\r\n         sockets := aOwner.fSockets;\r\n@@ -7956,7 +7955,7 @@ function THttpAsyncServerConnection.AfterWrite: TPollAsyncSocketOnReadWrite;\n      (rfProgressiveStatic in fHttp.ResponseFlags) then\r\n     fServer.DoProgressiveRequestFree(fHttp);\r\n   fHttp.ProcessDone;   // ContentStream.Free\r\n-  fHttp.Process.Clear; // CompressContentAndFinalizeHead may have allocated it\r\n+  fHttp.Process.Reset; // keep storage until reuse or ReleaseReadMemoryOnIdle\r\n   if ClearFlag(fProcessing) then\r\n     LockedDec32(@fServer.fCurrentProcess);\r\n   if Assigned(fServer.fOnAfterResponse) then\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.http.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -4544,7 +4544,7 @@ function THttpRequestContext.CompressContentAndFinalizeHead(\n         begin\r\n           // single socket send() is possible (body fits in the sending buffer)\r\n           result := @Process; // DoRequest will use the Process buffer\r\n-          Process.Reserve(Head.Len + ContentLength);\r\n+          Process.Reserve(Head.Len + ContentLength + 32); // Append overhead\r\n           Process.Append(Head.Buffer, Head.Len);\r\n           Process.Append(fContentPos, ContentLength);\r\n           Content := ''; // release ASAP\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "performance",
+        "severity": "low"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "be9bdd5f08e109eb9c8ff848603c330b3e5b862b",
+      "short_sha": "be9bdd5f",
+      "subject": "net: small refactoring after previous PR",
+      "body": "- no functional change",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-13T13:49:33Z",
+      "url": "https://github.com/synopse/mORMot2/commit/be9bdd5f08e109eb9c8ff848603c330b3e5b862b",
+      "parents": [
+        "83475368846c44d94c948401c1da45242706525a"
+      ],
+      "stats": {
+        "additions": 71,
+        "deletions": 40,
+        "files": 5
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18702\n+18705",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18702'\r\n+'2.4.18705'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.acme.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 4,
+          "patch": "@@ -2246,16 +2246,18 @@ procedure TAcmeHttpProxyServer.AfterServerStarted;\n   SetLength(managed, length(Settings.Hosts));\r\n   for i := 0 to high(acme.Client) do\r\n   begin\r\n-    host := AcmeHostIndex(acme.Client[i].CertificateFile, acme.Client[i].PrivateKeyFile,\r\n-      acme.Client[i].Subject);\r\n+    host := AcmeHostIndex(acme.Client[i].CertificateFile,\r\n+      acme.Client[i].PrivateKeyFile, acme.Client[i].Subject);\r\n     managed[host] := true;\r\n     if Settings.Hosts[host].PrivateKeyPassword <> config.PrivateKeyPassword then\r\n       EHttpProxyServer.RaiseUtf8('ACME and virtual host private key passwords differ for %',\r\n         [acme.Client[i].PrivateKeyFile]);\r\n   end;\r\n   for host := 0 to high(managed) do\r\n-    if not managed[host] and (fCredentials[host].Provider = nil) then\r\n-      EHttpProxyServer.RaiseUtf8('No ACME domain definition for host % with missing PEM files',\r\n+    if not managed[host] and\r\n+       (fCredentials[host].Provider = nil) then\r\n+      EHttpProxyServer.RaiseUtf8(\r\n+        'No ACME domain definition for host % with missing PEM files',\r\n         [Settings.Hosts[host].Names[0]]);\r\n   acme.RenewBeforeEndDays := config.RenewBeforeEndDays;\r\n end;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 53,
+          "deletions": 30,
+          "patch": "@@ -2234,7 +2234,8 @@ function TPollAsyncSockets.Stop(connection: TPollAsyncConnection;\n       {$ifdef USE_WINIOCP}\r\n       if connection.fIocpSub <> nil then\r\n         fIocpRecvSend.Unsubscribe(connection.fIocpSub,\r\n-          {Abort=}tlsPending or (caller = 'ProcessRead OnFirstRead'))\r\n+          {Abort=}tlsPending or\r\n+                 (caller = 'ProcessRead OnFirstRead'))\r\n         // incomplete TLS must close immediately, not await a silent peer\r\n       else if tlsPending then\r\n         sock.Close\r\n@@ -2842,8 +2843,10 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n         begin\r\n           retryms := 0; // never wait in a worker for a pending TLS handshake\r\n           tlsState := connection.fSecure.GetAcceptState;\r\n-          if ((tlsState = tasWantRead) and not (pseRead in pse)) or\r\n-             ((tlsState = tasWantWrite) and not (pseWrite in pse)) then\r\n+          if ((tlsState = tasWantRead) and\r\n+              not (pseRead in pse)) or\r\n+             ((tlsState = tasWantWrite) and\r\n+              not (pseWrite in pse)) then\r\n           begin\r\n             connection.UnLock(false); // obsolete notification\r\n             exit;\r\n@@ -2961,7 +2964,8 @@ function TPollAsyncSockets.ProcessRead(Sender: TSynThread;\n             connection.fRd.Reserve(1024); // minimal reusable fRd.Buffer\r\n           connection.fRd.Append(@temp, recved);\r\n           inc(added, recved);\r\n-        until ((recved < SizeOf(temp)) and not tlsCompleted) or\r\n+        until ((recved < SizeOf(temp)) and\r\n+               not tlsCompleted) or\r\n               connection.HasFlagFast(fHttpProbe) or\r\n               (added + SizeOf(temp) > fReadMaxBytes);\r\n         // process the received data by calling connection.OnRead\r\n@@ -4127,7 +4131,9 @@ function TAsyncConnectionsSockets.Stop(connection: TPollAsyncConnection;\n   tlsPending := (connection <> nil) and connection.HasFlagFast(fTlsPending);\r\n   try\r\n     result := inherited Stop(connection, caller);\r\n-    if result and tlsPending and (acoAuditLog in fOwner.fOptions) then\r\n+    if result and\r\n+       tlsPending and\r\n+       (acoAuditLog in fOwner.fOptions) then\r\n       if caller = 'TLS accept timeout' then\r\n         fOwner.DoAuditLog('AfterAccept conn=% check=tls result=timeout',\r\n           [connection.fHandle], connection)\r\n@@ -7536,7 +7542,7 @@ procedure THttpAsyncServerConnection.CheckProxyIdle;\n var\r\n   pair: THttpAsyncExchange;\r\n begin\r\n-  // Called under the registry read lock. No endpoint lock or socket I/O here.\r\n+  // called under the registry read lock: no endpoint lock or socket I/O here\r\n   pair := AcquireProxyIdle;\r\n   if pair <> nil then\r\n     try\r\n@@ -8440,8 +8446,12 @@ function THttpAsyncExchange.Start(Front: THttpAsyncServerConnection;\n        not (Front.fHttp.State in [hrsGetBodyContentLengthFirst,\r\n          hrsGetBodyChunkedHexFirst, hrsWaitProcessing]) or\r\n        ((hfTransferChunked in Front.fHttp.HeaderFlags) and\r\n-        (not Affinity or (Upgrade <> '') or (rfHttp10 in Front.fHttp.ResponseFlags))) or\r\n-       (Affinity and (Url.Https or (Url.Layer <> nlTcp))) or\r\n+        (not Affinity or\r\n+         (Upgrade <> '') or\r\n+         (rfHttp10 in Front.fHttp.ResponseFlags))) or\r\n+       (Affinity and\r\n+        (Url.Https or\r\n+         (Url.Layer <> nlTcp))) or\r\n        ((Upgrade = '') and\r\n         (hfConnectionUpgrade in Front.fHttp.HeaderFlags)) or\r\n        ((Upgrade <> '') and\r\n@@ -9027,7 +9037,8 @@ function THttpAsyncExchange.ReuseBackend: TNetResult;\n     try\r\n       if old.Aborted then\r\n         exit;\r\n-      if not fAffinity or (old.fOriginKey <> fOriginKey) then\r\n+      if not fAffinity or\r\n+         (old.fOriginKey <> fOriginKey) then\r\n       begin\r\n         result := nrInvalidParameter;\r\n         exit;\r\n@@ -9041,9 +9052,12 @@ function THttpAsyncExchange.ReuseBackend: TNetResult;\n         exit;\r\n       end;\r\n       try\r\n-        // A parked backend has no receive posted. Reject EOF, socket error\r\n-        // or unsolicited bytes before sending another request. Neve\n... [truncated, 6212 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.http.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -4086,7 +4086,8 @@ function THttpRequestContext.ReadChunkSize(const st: TProcessParseLine): boolean\n begin\r\n   result := false;\r\n   if (hroStrictFramingHeaders in Options) and\r\n-     ((st.LineLen = 0) or (ConvertHexToBin[st.Line^] > 15)) then\r\n+     ((st.LineLen = 0) or\r\n+      (ConvertHexToBin[st.Line^] > 15)) then\r\n   begin\r\n     State := hrsErrorRejected;\r\n     exit;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -4210,7 +4210,8 @@ function THttpProxyUrl.Authenticate(Ctxt: THttpServerRequest;\n   headers := Ctxt.InHeaders;\r\n   valid := ProxyFrontendHeaders(headers, fAuthentication <> nil, auth);\r\n   Ctxt.InHeaders := headers;\r\n-  if Early and (Http <> nil) then\r\n+  if Early and\r\n+     (Http <> nil) then\r\n     Http^.Headers := headers;\r\n   if not valid then\r\n   begin\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.sock.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 2,
+          "patch": "@@ -3576,7 +3576,8 @@ function TNetAddr.SocketBind(socket: TNetSocket): TNetResult;\n \r\n function IsUnix(Name: PUtf8Char): boolean;\r\n begin\r\n-  result := (Name <> nil) and (PCardinal(Name)^ and $dfdfdfdf =\r\n+  result := (Name <> nil) and\r\n+            (PCardinal(Name)^ and $dfdfdfdf =\r\n               ord('U') + ord('N') shl 8 + ord('I') shl 16 + ord('X') shl 24) and\r\n             (PWord(Name + 4)^ = ord(':') + ord('/') shl 8);\r\n end;\r\n@@ -6332,7 +6333,10 @@ function TPollSockets.GetOne(timeoutMS: integer; const call: RawUtf8;\n         tix := mormot.core.os.GetTickCount64;\r\n         if Assigned(fOnGetOneIdle) then\r\n           fOnGetOneIdle(self, tix);\r\n-        if result or fWakeReceived or fTerminated or (tix >= endtix) then\r\n+        if result or\r\n+           fWakeReceived or\r\n+           fTerminated or\r\n+           (tix >= endtix) then\r\n           exit;\r\n         timeoutMS := endtix - tix;\r\n       until false;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "refactor",
+        "severity": "low"
+      },
+      "areas": [
+        "Network"
+      ],
+      "units": [
+        "mormot.net.acme",
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "mormot.net.sock"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "83475368846c44d94c948401c1da45242706525a",
+      "short_sha": "83475368",
+      "subject": "Merge pull request #930 from zen010101/net-async-write-same-thread",
+      "body": "net: hsoWriteDirect is now cross-platform, to send big responses from the THttpAsyncServer thread pool on POSIX",
+      "author": "ab",
+      "date": "2026-12-13T13:43:05Z",
+      "url": "https://github.com/synopse/mORMot2/commit/83475368846c44d94c948401c1da45242706525a",
+      "parents": [
+        "bc5906738bc3d13a6f5948450a80c13e787f98b3",
+        "2445a780143f2ae1a3ea582caa8f3dc19ee980a1"
+      ],
+      "stats": {
+        "additions": 66,
+        "deletions": 18,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 43,
+          "deletions": 9,
+          "patch": "@@ -294,10 +294,13 @@   TPollAsyncConnections = record\n   // poll/epoll/iocp subscription pool\r\n   // - paoWriteNoLoop will disable socket send() loop until short-write occurs\r\n   // - paoRelayWork enables the wake channel needed by queued relay work\r\n+  // - paoWriteDirect will let TPollAsyncSockets.Write() continue to send what\r\n+  // AfterWrite() supplies as long as no read is pending, on poll/epoll\r\n   TPollAsyncSocketsOptions = set of (\r\n     paoWritePollOnly,\r\n     paoWriteNoLoop,\r\n-    paoRelayWork\r\n+    paoRelayWork,\r\n+    paoWriteDirect\r\n   );\r\n \r\n   /// callback prototype for TPollAsyncSockets.OnStart events\r\n@@ -802,8 +805,10 @@   TAsyncConnectionsThread = class(TLoggedThread)\n   // - acoThreadSmooting will change the ThreadPollingWakeup() algorithm to\r\n   // focus the process on the first threads of the pool - by design, this\r\n   // setting will disable both acoThreadCpuAffinity and acoThreadSocketAffinity\r\n-  // - acoIocpWriteDirect try sending data in the thread pool instead of the\r\n-  // THttpAsyncConnections writing thread - may help serving files on Windows\r\n+  // - acoWriteDirect try sending data in the thread pool instead of the\r\n+  // THttpAsyncConnections writing thread - may help serving files on Windows;\r\n+  // on POSIX, the next chunks of a big response are sent as long as no read is\r\n+  // pending - may help with several GB/s of output (needs several threads)\r\n   // - acoCreateSuspended makes TAsyncConnections thread start suspended\r\n   // - acoRelayWork enables queued relay actions on the existing writer\r\n   TAsyncConnectionsOptions = set of (\r\n@@ -821,7 +826,7 @@   TAsyncConnectionsThread = class(TLoggedThread)\n     acoReusePort,\r\n     acoThreadSmooting,\r\n     acoWriteNoLoop,\r\n-    acoIocpWriteDirect,\r\n+    acoWriteDirect,\r\n     acoCreateSuspended,\r\n     acoRelayWork\r\n   );\r\n@@ -1217,6 +1222,9 @@   TAsyncClient = class(TAsyncConnections)\n \r\n \r\n const\r\n+  /// deprecated name of acoWriteDirect, which is now cross-platform\r\n+  acoIocpWriteDirect = acoWriteDirect;\r\n+\r\n   /// maximum payload borrowed by one direction of a raw TCP relay (32 KB)\r\n   ASYNC_RELAY_SLOT_SIZE = 32 shl 10;\r\n \r\n@@ -2400,8 +2408,31 @@ function TPollAsyncSockets.WriteCore(connection: TPollAsyncConnection;\n       res := soContinue;\r\n     end\r\n     else\r\n+    begin\r\n       // notify everything written - and maybe call slot.fWr.Append\r\n       res := DoAfterWrite('Write', connection);\r\n+      {$ifndef USE_WINIOCP}\r\n+      // send what AfterWrite() did append until short-write, as ProcessWrite()\r\n+      // does - but from this thread, and not from the single write thread,\r\n+      // unless some reads are waiting for a thread of the pool\r\n+      if paoWriteDirect in fOptions then\r\n+        while (res = soContinue) and\r\n+              (connection.fWr.Len <> 0) and\r\n+              (fRead.fPending.Count = 0) do\r\n+        begin\r\n+          P := connection.fWr.Buffer;\r\n+          datalen := connection.fWr.Len;\r\n+          if not RawWrite(connection, P, datalen) then\r\n+            exit; // aborted\r\n+          if connection.fSocket = nil then\r\n+            exit;\r\n+          connection.fWr.Remove(connection.fWr.Len - datalen);\r\n+          if datalen <> 0 then\r\n+            break; // OS buffers are full: subscribe for ProcessWrite\r\n+          res := DoAfterWrite('Write', connection); // refill fWr\r\n+        end;\r\n+      {$endif USE_WINIOCP}\r\n+    end;\r\n     result := true; // soContinue or soWaitWrite\r\n     case res of\r\n       soContinue:\r\n@@ -4305,7 +4336,7 @@ procedure TAsyncConnectionsThread.DoExecute;\n               fOwner.fSockets.ProcessRead(self, notif, sub);\r\n             end;\r\n           wieSend:\r\n-            if acoIocpWriteDirect in fOwner.fOptions then\r\n+            if acoWriteDirect in fOwner.fOptions then\r\n             begin\r\n               // use this thread of the poll to try to lock and send with no delay\r\n               SetRes(notif, sub^.Tag, [pseWrite]);\r\n@@ -4487,6 +4518,11 @@ constructor TAsyncConnections.Create(const OnStart\n... [truncated, 1003 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 2,
+          "patch": "@@ -5859,8 +5859,10 @@ procedure THttpProxyServer.Start(const aPrivateKeyPassword: SpiUtf8);\n   // compute THttpAsyncServer options from settings\r\n   hso := [hsoNoXPoweredHeader,  // we better hide ourself\r\n           hsoIncludeDateHeader, // as most proxies do\r\n-          hsoThreadSmooting,    // won't hurt and seems the smoothest\r\n-          hsoIocpWriteDirect];  // better IOCP scaling when serving files\r\n+          hsoThreadSmooting];   // won't hurt and seems the smoothest\r\n+  {$ifdef USE_WINIOCP}\r\n+  include(hso, hsoWriteDirect); // better IOCP scaling when serving files\r\n+  {$endif USE_WINIOCP}\r\n   if Assigned(log) and\r\n      (psoLogVerbose in fSettings.Server.Options) then\r\n     include(hso, hsoLogVerbose);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.server.pas",
+          "status": "modified",
+          "additions": 9,
+          "deletions": 2,
+          "patch": "@@ -537,7 +537,11 @@   THttpServerRequestClass = class of THttpServerRequest;\n   // - hsoRejectBotUserAgent identifies and rejects Bots via IsHttpUserAgentBot()\r\n   // - hsoTextError will return a small and non-verbose UTF-8 text in case of\r\n   // HTTP errors, instead of the default human-friendly HTML page\r\n-  // - hsoIocpWriteDirect try to reduce IOCP async sending contention on Windows\r\n+  // - hsoWriteDirect let THttpAsyncServer send from its thread pool instead of\r\n+  // its single writing thread: on Windows, it reduces the IOCP async sending\r\n+  // contention; on POSIX, the big responses are sent as long as no request is\r\n+  // pending - may help with several GB/s of output, e.g. over the loopback,\r\n+  // between VMs or on a high-end network, for about twice the CPU time\r\n   // - hsoDebugError will include exception messages in HTTP error responses\r\n   // for debugging purposes - may disclose sensitive information to clients\r\n   // - hsoRelayWork enables queued relay actions on THttpAsyncServer\r\n@@ -564,7 +568,7 @@   THttpServerRequestClass = class of THttpServerRequest;\n     hsoContentTypeNoGuess,\r\n     hsoRejectBotUserAgent,\r\n     hsoTextError,\r\n-    hsoIocpWriteDirect,\r\n+    hsoWriteDirect,\r\n     hsoDebugError,\r\n     hsoRelayWork,\r\n     hsoStrictRequestHost,\r\n@@ -912,6 +916,9 @@   THttpServerGeneric = class(TLoggedThread)\n \r\n \r\n const\r\n+  /// deprecated name of hsoWriteDirect, which is now cross-platform\r\n+  hsoIocpWriteDirect = hsoWriteDirect;\r\n+\r\n   /// used to compute the request ConnectionFlags from the socket TLS state\r\n   HTTP_TLS_FLAGS: array[{tls=}boolean] of THttpServerRequestFlags = (\r\n     [],\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 5,
+          "patch": "@@ -10814,13 +10814,18 @@ procedure TNetworkProtocols.DoHttpOutStream(Sender: TObject);\n   end;\r\n   outkept := TRawByteStringStream.Create(outdata);\r\n   try\r\n-    for fam := 0 to 1 do\r\n+    for fam := 0 to 2 do\r\n     begin\r\n       // validate both socket server families with the very same steps\r\n-      if fam = 0 then\r\n-        srv := THttpServer.Create('8895', nil, nil, 'outstream', 2)\r\n-      else\r\n-        srv := THttpAsyncServer.Create('8896', nil, nil, 'outstream', 2);\r\n+      case fam of\r\n+        0:\r\n+          srv := THttpServer.Create('8895', nil, nil, 'outstream', 2);\r\n+        1:\r\n+          srv := THttpAsyncServer.Create('8896', nil, nil, 'outstream', 2);\r\n+      else // and the async server sending its bodies from its thread pool\r\n+        srv := THttpAsyncServer.Create('8914', nil, nil, 'outstream', 2, 30000,\r\n+          [hsoWriteDirect]);\r\n+      end;\r\n       try\r\n         Join(['Host: 127.0.0.1:', srv.SockPort], hosthead);\r\n         srv.OnRequest := DoOutStreamRequest;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.server"
+      ],
+      "pr": 930,
+      "is_merge": true
+    },
+    {
+      "sha": "2445a780143f2ae1a3ea582caa8f3dc19ee980a1",
+      "short_sha": "2445a780",
+      "subject": "net: hsoWriteDirect is now cross-platform, to send big responses from the THttpAsyncServer thread pool on POSIX",
+      "body": "- on poll/epoll, only the first chunk of a response is sent by the thread which processed the request: all the next chunks of all connections are sent by the single write thread, so the whole output is limited by what one CPU core can send - THttpServer has no such limit, nor IOCP with hsoIocpWriteDirect\n- hsoIocpWriteDirect / acoIocpWriteDirect are renamed as hsoWriteDirect / acoWriteDirect, and the old names are kept as constants - no change of behavior on IOCP\n- on poll/epoll, this option (as new paoWriteDirect) lets TPollAsyncSockets.Write() continue with the very same loop as ProcessWrite() - send, AfterWrite() refill, send - from the calling thread, until a short write, or until some read is pending for the thread pool: then the write thread takes over as before\n- disabled by default, so nothing changes without the option - and ignored with a single thread in the pool\n- mormot.net.proxy did set hsoIocpWriteDirect on all systems: it now sets hsoWriteDirect on IOCP only, so nothing changes for it on POSIX\n- over loopback on x86_64 Linux (50 connections, 33 threads), 256KB responses went from 2.4 to 6.9 GB/s, 1MB from 3.7 to 8.5 GB/s and 8MB from 4.8 to 9.8 GB/s, for about twice the CPU time\n- TNetworkProtocols.HttpOutStream now also validates THttpAsyncServer with this option",
+      "author": "zen010101",
+      "date": "2026-12-11T12:59:56Z",
+      "url": "https://github.com/synopse/mORMot2/commit/2445a780143f2ae1a3ea582caa8f3dc19ee980a1",
+      "parents": [
+        "6db38bf9036c960ea2eb63a8e7c956e881d1a207"
+      ],
+      "stats": {
+        "additions": 66,
+        "deletions": 18,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/net/mormot.net.async.pas",
+          "status": "modified",
+          "additions": 43,
+          "deletions": 9,
+          "patch": "@@ -291,10 +291,13 @@   TPollAsyncConnections = record\n   // poll/epoll/iocp subscription pool\r\n   // - paoWriteNoLoop will disable socket send() loop until short-write occurs\r\n   // - paoRelayWork enables the wake channel needed by queued relay work\r\n+  // - paoWriteDirect will let TPollAsyncSockets.Write() continue to send what\r\n+  // AfterWrite() supplies as long as no read is pending, on poll/epoll\r\n   TPollAsyncSocketsOptions = set of (\r\n     paoWritePollOnly,\r\n     paoWriteNoLoop,\r\n-    paoRelayWork\r\n+    paoRelayWork,\r\n+    paoWriteDirect\r\n   );\r\n \r\n   /// callback prototype for TPollAsyncSockets.OnStart events\r\n@@ -790,8 +793,10 @@   TAsyncConnectionsThread = class(TLoggedThread)\n   // - acoThreadSmooting will change the ThreadPollingWakeup() algorithm to\r\n   // focus the process on the first threads of the pool - by design, this\r\n   // setting will disable both acoThreadCpuAffinity and acoThreadSocketAffinity\r\n-  // - acoIocpWriteDirect try sending data in the thread pool instead of the\r\n-  // THttpAsyncConnections writing thread - may help serving files on Windows\r\n+  // - acoWriteDirect try sending data in the thread pool instead of the\r\n+  // THttpAsyncConnections writing thread - may help serving files on Windows;\r\n+  // on POSIX, the next chunks of a big response are sent as long as no read is\r\n+  // pending - may help with several GB/s of output (needs several threads)\r\n   // - acoCreateSuspended makes TAsyncConnections thread start suspended\r\n   // - acoRelayWork enables queued relay actions on the existing writer\r\n   TAsyncConnectionsOptions = set of (\r\n@@ -809,7 +814,7 @@   TAsyncConnectionsThread = class(TLoggedThread)\n     acoReusePort,\r\n     acoThreadSmooting,\r\n     acoWriteNoLoop,\r\n-    acoIocpWriteDirect,\r\n+    acoWriteDirect,\r\n     acoCreateSuspended,\r\n     acoRelayWork\r\n   );\r\n@@ -1193,6 +1198,9 @@   TAsyncClient = class(TAsyncConnections)\n \r\n \r\n const\r\n+  /// deprecated name of acoWriteDirect, which is now cross-platform\r\n+  acoIocpWriteDirect = acoWriteDirect;\r\n+\r\n   /// maximum payload borrowed by one direction of a raw TCP relay (32 KB)\r\n   ASYNC_RELAY_SLOT_SIZE = 32 shl 10;\r\n \r\n@@ -2338,8 +2346,31 @@ function TPollAsyncSockets.WriteCore(connection: TPollAsyncConnection;\n       res := soContinue;\r\n     end\r\n     else\r\n+    begin\r\n       // notify everything written - and maybe call slot.fWr.Append\r\n       res := DoAfterWrite('Write', connection);\r\n+      {$ifndef USE_WINIOCP}\r\n+      // send what AfterWrite() did append until short-write, as ProcessWrite()\r\n+      // does - but from this thread, and not from the single write thread,\r\n+      // unless some reads are waiting for a thread of the pool\r\n+      if paoWriteDirect in fOptions then\r\n+        while (res = soContinue) and\r\n+              (connection.fWr.Len <> 0) and\r\n+              (fRead.fPending.Count = 0) do\r\n+        begin\r\n+          P := connection.fWr.Buffer;\r\n+          datalen := connection.fWr.Len;\r\n+          if not RawWrite(connection, P, datalen) then\r\n+            exit; // aborted\r\n+          if connection.fSocket = nil then\r\n+            exit;\r\n+          connection.fWr.Remove(connection.fWr.Len - datalen);\r\n+          if datalen <> 0 then\r\n+            break; // OS buffers are full: subscribe for ProcessWrite\r\n+          res := DoAfterWrite('Write', connection); // refill fWr\r\n+        end;\r\n+      {$endif USE_WINIOCP}\r\n+    end;\r\n     result := true; // soContinue or soWaitWrite\r\n     case res of\r\n       soContinue:\r\n@@ -4045,7 +4076,7 @@ procedure TAsyncConnectionsThread.DoExecute;\n               fOwner.fSockets.ProcessRead(self, notif);\r\n             end;\r\n           wieSend:\r\n-            if acoIocpWriteDirect in fOwner.fOptions then\r\n+            if acoWriteDirect in fOwner.fOptions then\r\n             begin\r\n               // use this thread of the poll to try to lock and send with no delay\r\n               SetRes(notif, sub^.Tag, [pseWrite]);\r\n@@ -4218,6 +4249,11 @@ constructor TAsyncConnections.Create(const OnStart, OnS\n... [truncated, 998 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/net/mormot.net.proxy.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 2,
+          "patch": "@@ -5828,8 +5828,10 @@ procedure THttpProxyServer.Start(const aPrivateKeyPassword: SpiUtf8);\n   // compute THttpAsyncServer options from settings\r\n   hso := [hsoNoXPoweredHeader,  // we better hide ourself\r\n           hsoIncludeDateHeader, // as most proxies do\r\n-          hsoThreadSmooting,    // won't hurt and seems the smoothest\r\n-          hsoIocpWriteDirect];  // better IOCP scaling when serving files\r\n+          hsoThreadSmooting];   // won't hurt and seems the smoothest\r\n+  {$ifdef USE_WINIOCP}\r\n+  include(hso, hsoWriteDirect); // better IOCP scaling when serving files\r\n+  {$endif USE_WINIOCP}\r\n   if Assigned(log) and\r\n      (psoLogVerbose in fSettings.Server.Options) then\r\n     include(hso, hsoLogVerbose);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/net/mormot.net.server.pas",
+          "status": "modified",
+          "additions": 9,
+          "deletions": 2,
+          "patch": "@@ -537,7 +537,11 @@   THttpServerRequestClass = class of THttpServerRequest;\n   // - hsoRejectBotUserAgent identifies and rejects Bots via IsHttpUserAgentBot()\r\n   // - hsoTextError will return a small and non-verbose UTF-8 text in case of\r\n   // HTTP errors, instead of the default human-friendly HTML page\r\n-  // - hsoIocpWriteDirect try to reduce IOCP async sending contention on Windows\r\n+  // - hsoWriteDirect let THttpAsyncServer send from its thread pool instead of\r\n+  // its single writing thread: on Windows, it reduces the IOCP async sending\r\n+  // contention; on POSIX, the big responses are sent as long as no request is\r\n+  // pending - may help with several GB/s of output, e.g. over the loopback,\r\n+  // between VMs or on a high-end network, for about twice the CPU time\r\n   // - hsoDebugError will include exception messages in HTTP error responses\r\n   // for debugging purposes - may disclose sensitive information to clients\r\n   // - hsoRelayWork enables queued relay actions on THttpAsyncServer\r\n@@ -564,7 +568,7 @@   THttpServerRequestClass = class of THttpServerRequest;\n     hsoContentTypeNoGuess,\r\n     hsoRejectBotUserAgent,\r\n     hsoTextError,\r\n-    hsoIocpWriteDirect,\r\n+    hsoWriteDirect,\r\n     hsoDebugError,\r\n     hsoRelayWork,\r\n     hsoStrictRequestHost,\r\n@@ -912,6 +916,9 @@   THttpServerGeneric = class(TLoggedThread)\n \r\n \r\n const\r\n+  /// deprecated name of hsoWriteDirect, which is now cross-platform\r\n+  hsoIocpWriteDirect = hsoWriteDirect;\r\n+\r\n   /// used to compute the request ConnectionFlags from the socket TLS state\r\n   HTTP_TLS_FLAGS: array[{tls=}boolean] of THttpServerRequestFlags = (\r\n     [],\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.net.proto.pas",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 5,
+          "patch": "@@ -10805,13 +10805,18 @@ procedure TNetworkProtocols.DoHttpOutStream(Sender: TObject);\n   end;\r\n   outkept := TRawByteStringStream.Create(outdata);\r\n   try\r\n-    for fam := 0 to 1 do\r\n+    for fam := 0 to 2 do\r\n     begin\r\n       // validate both socket server families with the very same steps\r\n-      if fam = 0 then\r\n-        srv := THttpServer.Create('8895', nil, nil, 'outstream', 2)\r\n-      else\r\n-        srv := THttpAsyncServer.Create('8896', nil, nil, 'outstream', 2);\r\n+      case fam of\r\n+        0:\r\n+          srv := THttpServer.Create('8895', nil, nil, 'outstream', 2);\r\n+        1:\r\n+          srv := THttpAsyncServer.Create('8896', nil, nil, 'outstream', 2);\r\n+      else // and the async server sending its bodies from its thread pool\r\n+        srv := THttpAsyncServer.Create('8914', nil, nil, 'outstream', 2, 30000,\r\n+          [hsoWriteDirect]);\r\n+      end;\r\n       try\r\n         Join(['Host: 127.0.0.1:', srv.SockPort], hosthead);\r\n         srv.OnRequest := DoOutStreamRequest;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "medium"
+      },
+      "areas": [
+        "Network",
+        "Tests"
+      ],
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.server"
+      ],
+      "pr": null,
+      "is_merge": false
+    }
+  ]
+}
