@@ -1,0 +1,415 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-13",
+  "edition_title": {
+    "en": "Async HTTP gains producer-driven streams and a POSIX read wake-up fix",
+    "fr": "HTTP asynchrone : flux non bloquants et réveil du poller sous POSIX",
+    "zh": "异步 HTTP 新增生产者驱动的流，并修复 POSIX 读取唤醒",
+    "ru": "Асинхронный HTTP: потоки с уведомлением и исправление пробуждения в POSIX"
+  },
+  "intro": {
+    "en": "THttpAsyncServer can send a known-length response as its producer supplies data, and POSIX workers can now send large responses directly. A follow-up fixes a missed read wake-up on POSIX. The FPC x86-64 server profile no longer enables the large-block cache by default.",
+    "fr": "THttpAsyncServer peut envoyer une réponse de taille connue au rythme du producteur, et les workers POSIX peuvent envoyer directement les grosses réponses. Un correctif rétablit le réveil du poller de lecture sous POSIX. Le profil serveur FPC x86-64 n’active plus le cache de grands blocs par défaut.",
+    "zh": "THttpAsyncServer 可随着生产者提供数据发送已知长度的响应，POSIX 工作线程也可直接发送大型响应。后续提交修复了 POSIX 读取唤醒遗漏。FPC x86-64 服务器配置不再默认启用大块缓存。",
+    "ru": "THttpAsyncServer может отправлять ответ известной длины по мере поступления данных, а рабочие потоки POSIX — напрямую отправлять крупные ответы. Следующая правка устраняет пропущенное пробуждение чтения в POSIX. Серверный профиль FPC x86-64 больше не включает кэш крупных блоков по умолчанию."
+  },
+  "tldr": {
+    "en": [
+      "POSIX HTTP read rearming wakes the idle dedicated read poller.",
+      "hosNonBlocking supports known-length async HTTP streams resumed by the producer.",
+      "hsoWriteDirect lets POSIX workers continue sending large responses when no reads are pending.",
+      "FPCMM_SERVER no longer enables FPCMM_LARGECACHE; FPCMM_BOOST still does."
+    ],
+    "fr": [
+      "Sous POSIX, le réarmement de la lecture HTTP réveille le poller de lecture dédié.",
+      "hosNonBlocking permet des flux HTTP asynchrones de taille connue relancés par le producteur.",
+      "hsoWriteDirect laisse les workers POSIX poursuivre l’envoi de grosses réponses si aucune lecture n’attend.",
+      "FPCMM_SERVER n’active plus FPCMM_LARGECACHE ; FPCMM_BOOST l’active toujours."
+    ],
+    "zh": [
+      "POSIX 重新注册 HTTP 读取时会唤醒空闲的专用轮询线程。",
+      "hosNonBlocking 支持由生产者恢复发送的已知长度异步 HTTP 流。",
+      "没有待读取时，hsoWriteDirect 让 POSIX 工作线程继续发送大型响应。",
+      "FPCMM_SERVER 不再启用 FPCMM_LARGECACHE，FPCMM_BOOST 仍会启用。"
+    ],
+    "ru": [
+      "Повторная постановка чтения HTTP в POSIX будит выделенный поток опроса.",
+      "hosNonBlocking поддерживает асинхронные HTTP-потоки известной длины с возобновлением от производителя.",
+      "hsoWriteDirect позволяет потокам POSIX продолжать крупную отправку, если нет ожидающих чтений.",
+      "FPCMM_SERVER больше не включает FPCMM_LARGECACHE; FPCMM_BOOST по-прежнему включает."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Stage 2.4.18711 for the async output changes: it includes the POSIX read-poller wake-up follow-up. No superseded_by links point to a later build. Check keep-alive after pipe responses with the deployed poller and remeasure FPC x86-64 RSS and throughput after the cache default change.",
+    "fr": "Tester 2.4.18711 pour les sorties asynchrones : cette révision contient le correctif de réveil du poller POSIX. Aucun lien superseded_by ne désigne une révision ultérieure. Vérifier le keep-alive après une réponse par flux avec le poller déployé, puis remesurer le RSS et le débit sous FPC x86-64 après le changement du cache par défaut.",
+    "zh": "异步输出变更应先在 2.4.18711 上验证：它包含 POSIX 读取轮询唤醒修复。superseded_by 未指向更新版本。使用实际部署的轮询机制检查管道响应后的长连接，并在缓存默认值变更后重新测量 FPC x86-64 的 RSS 和吞吐量。",
+    "ru": "Проверяйте асинхронную отправку на 2.4.18711: в неё входит исправление пробуждения опроса POSIX. Ссылок superseded_by на более позднюю сборку нет. Проверьте keep-alive после ответа из канала на используемом механизме опроса и заново измерьте RSS и пропускную способность FPC x86-64 после смены настройки кэша."
+  },
+  "notes": {
+    "en": "This review is based on upstream diffs. No Delphi or FPC build or performance benchmark was run for this edition.",
+    "fr": "Cette analyse repose sur les diffs amont. Aucune compilation Delphi ou FPC ni mesure de performances n’a été exécutée pour cette édition.",
+    "zh": "本期基于上游差异分析，未运行 Delphi 或 FPC 编译，也未执行性能基准。",
+    "ru": "Обзор основан на изменениях исходного кода. Сборки Delphi и FPC и замеры производительности для этого выпуска не проводились."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "Producer-driven HTTP responses",
+        "fr": "Réponses HTTP pilotées par le producteur",
+        "zh": "生产者驱动的 HTTP 响应",
+        "ru": "HTTP-ответы по готовности данных"
+      },
+      "summary": {
+        "en": "The pipe abstraction feeds known-length async responses, direct sending spreads output work, and the final follow-up restores the POSIX read wake-up at response completion.",
+        "fr": "Le flux abstrait alimente les réponses asynchrones de taille connue, l’envoi direct répartit les écritures et le dernier correctif rétablit le réveil POSIX à la fin de la réponse.",
+        "zh": "抽象管道为已知长度的异步响应供数，直接发送分摊输出工作，最后的修复恢复响应结束时的 POSIX 读取唤醒。",
+        "ru": "Абстрактный канал питает асинхронные ответы известной длины, прямая отправка распределяет запись, а последняя правка восстанавливает пробуждение чтения POSIX после ответа."
+      },
+      "shas": [
+        "1041bbe7a42a9e57cd73a92af261ddc53e7a026e",
+        "b4b17e7c7deddf15e880460126228ff090130c5d",
+        "2445a780143f2ae1a3ea582caa8f3dc19ee980a1",
+        "b0fc5a722eb65388468721999e9a9c80a0555a09"
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "sha": "b0fc5a722eb65388468721999e9a9c80a0555a09",
+      "category": "fix",
+      "severity": "high",
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "headline": {
+        "en": "POSIX wakes the read poller when HTTP reads resume",
+        "fr": "Sous POSIX, la reprise des lectures HTTP réveille le poller",
+        "zh": "POSIX 恢复 HTTP 读取时会唤醒轮询线程",
+        "ru": "В POSIX возобновление чтения HTTP будит поток опроса"
+      },
+      "what_changed": {
+        "en": "THttpAsyncServerConnection.ResumeHttpRead now signals the dedicated read poller after successfully arming a one-shot read on non-IOCP builds. test.net.proto extends the async pipe and keep-alive checks.",
+        "fr": "THttpAsyncServerConnection.ResumeHttpRead signale le poller de lecture après avoir armé une lecture unique hors IOCP. test.net.proto étend les vérifications des flux asynchrones et du keep-alive.",
+        "zh": "在非 IOCP 构建中，THttpAsyncServerConnection.ResumeHttpRead 成功注册一次性读取后会通知专用读取轮询线程。test.net.proto 扩展了异步管道和长连接检查。",
+        "ru": "В сборках без IOCP THttpAsyncServerConnection.ResumeHttpRead после успешной постановки одноразового чтения будит выделенный поток опроса. test.net.proto расширяет проверки асинхронных каналов и keep-alive."
+      },
+      "impact": {
+        "en": "A Delphi or FPC backend on POSIX no longer relies on socket registration alone to wake an idle dedicated poller after sending a response. The Windows IOCP path is unchanged by this fix.",
+        "fr": "Un serveur Delphi ou FPC sous POSIX ne compte plus sur la seule inscription du socket pour réveiller le poller inactif après une réponse. Le chemin Windows IOCP n’est pas modifié.",
+        "zh": "POSIX 上的 Delphi 或 FPC 后端在发送响应后，不再仅靠注册套接字唤醒空闲的专用轮询线程。此修复不改变 Windows IOCP 路径。",
+        "ru": "Сервер Delphi или FPC под POSIX после отправки ответа больше не полагается только на регистрацию сокета для пробуждения спящего потока опроса. Путь Windows IOCP не меняется."
+      },
+      "action_detail": {
+        "en": "On POSIX, check that a keep-alive connection handles the next request after an async pipe response, including with hsoWriteDirect enabled.",
+        "fr": "Sous POSIX, vérifier qu’une connexion persistante accepte la requête suivante après une réponse par flux asynchrone, y compris avec hsoWriteDirect.",
+        "zh": "在 POSIX 上检查异步管道响应之后长连接能否处理下一条请求，也要覆盖启用 hsoWriteDirect 的情况。",
+        "ru": "Под POSIX проверьте следующую операцию по keep-alive после ответа из асинхронного канала, в том числе с hsoWriteDirect."
+      }
+    },
+    {
+      "sha": "b4b17e7c7deddf15e880460126228ff090130c5d",
+      "category": "feature",
+      "severity": "medium",
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.server",
+        "test.net.proto"
+      ],
+      "headline": {
+        "en": "Async HTTP can send a stream as its producer delivers data",
+        "fr": "Le serveur HTTP asynchrone envoie un flux à mesure qu’il est produit",
+        "zh": "异步 HTTP 可随着生产者提供数据逐步发送流",
+        "ru": "Асинхронный HTTP отправляет поток по мере готовности данных"
+      },
+      "what_changed": {
+        "en": "THttpAsyncServer accepts known-length SetOutStream responses with hosNonBlocking. An empty Read waits for producer notification, a negative result aborts, and ranges are disabled. TAsyncPipeStream schedules the continuation through TAsyncConnections.ResumeConnection.",
+        "fr": "THttpAsyncServer accepte les réponses SetOutStream de longueur connue avec hosNonBlocking. Une lecture à zéro attend le producteur, un retour négatif interrompt la réponse et les plages sont désactivées. TAsyncPipeStream programme la reprise via TAsyncConnections.ResumeConnection.",
+        "zh": "THttpAsyncServer 支持带 hosNonBlocking 的已知长度 SetOutStream 响应。Read 返回零时等待生产者通知，负值中止响应，不支持范围请求。TAsyncPipeStream 通过 TAsyncConnections.ResumeConnection 安排继续发送。",
+        "ru": "THttpAsyncServer принимает ответы SetOutStream с известной длиной и hosNonBlocking. Нулевой результат Read ждёт уведомления производителя, отрицательный прерывает ответ, диапазоны отключены. TAsyncPipeStream планирует продолжение через TAsyncConnections.ResumeConnection."
+      },
+      "impact": {
+        "en": "Delphi and FPC async handlers can serve producer-fed bodies without blocking an HTTP worker while waiting for bytes. A blocking HTTP server cannot serve this mode. Existing streams are unaffected unless hosNonBlocking is selected.",
+        "fr": "Les handlers asynchrones Delphi et FPC peuvent envoyer un corps sans bloquer un worker HTTP en attendant les données. Un serveur HTTP bloquant ne prend pas ce mode en charge. Les flux existants restent inchangés sans hosNonBlocking.",
+        "zh": "Delphi 和 FPC 的异步处理器等待生产者数据时不必阻塞 HTTP 工作线程。阻塞式 HTTP 服务器不支持此模式。未选用 hosNonBlocking 时现有流不受影响。",
+        "ru": "Асинхронные обработчики Delphi и FPC могут отдавать тело без блокировки HTTP-потока в ожидании данных. Блокирующий HTTP-сервер этот режим не поддерживает. Без hosNonBlocking прежние потоки не меняются."
+      },
+      "action_detail": {
+        "en": "Supply the exact byte count, keep the pipe alive until both endpoints finish, and ensure the producer notifies the owner on data or failure. Check delayed production and early producer failure.",
+        "fr": "Fournir le nombre exact d’octets, garder le flux en vie jusqu’à la fin des deux côtés et notifier le gestionnaire dès que des données ou une erreur sont disponibles. Vérifier la production différée et l’échec prématuré.",
+        "zh": "提供准确字节数，在两端完成前保持管道存活，并让生产者在数据就绪或失败时通知管理器。检查延迟生产和提前失败。",
+        "ru": "Передайте точную длину в байтах, держите канал до завершения обеих сторон и уведомляйте владельца о данных или сбое. Проверьте задержку и преждевременный сбой производителя."
+      },
+      "api_changes": [
+        {
+          "symbol": "TAsyncPipeStream",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncConnections.ResumeConnection",
+          "change": "added"
+        },
+        {
+          "symbol": "hosNonBlocking",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpRequestContext.ContentStreamOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpServerRequestAbstract.OutContentStreamOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpServerRequestAbstract.SetOutStream",
+          "change": "behaviour-changed",
+          "note": {
+            "en": "With hosNonBlocking, requires an explicit length and does not query Position or Size.",
+            "fr": "Avec hosNonBlocking, exige une longueur explicite et ne consulte ni Position ni Size.",
+            "zh": "使用 hosNonBlocking 时要求显式长度，不读取 Position 或 Size。",
+            "ru": "С hosNonBlocking требует явную длину и не запрашивает Position или Size."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "1041bbe7a42a9e57cd73a92af261ddc53e7a026e",
+      "category": "feature",
+      "severity": "medium",
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.threads",
+        "test.core.base"
+      ],
+      "headline": {
+        "en": "Pipe streams can supply their own readiness notifications",
+        "fr": "Les flux de type pipe peuvent fournir leurs propres notifications",
+        "zh": "管道流可自定义就绪通知",
+        "ru": "Поток-канал может использовать собственные уведомления о готовности"
+      },
+      "what_changed": {
+        "en": "TPipeStreamAbstract holds the single-producer, single-consumer ring buffer and delegates readiness and waiting to overridable hooks. TPipeStream retains TSynEvent-based waits and timeouts. Tests exercise wraparound, readiness transitions and Abort.",
+        "fr": "TPipeStreamAbstract porte le tampon circulaire à un producteur et un consommateur et délègue notifications et attentes à des méthodes redéfinissables. TPipeStream conserve TSynEvent et ses délais. Les tests couvrent le bouclage, les transitions et Abort.",
+        "zh": "TPipeStreamAbstract 管理单生产者、单消费者环形缓冲区，将就绪通知和等待交给可重写方法。TPipeStream 保留基于 TSynEvent 的等待和超时。测试覆盖回绕、就绪切换和 Abort。",
+        "ru": "TPipeStreamAbstract содержит кольцевой буфер для одного производителя и одного потребителя и делегирует уведомления и ожидание переопределяемым методам. TPipeStream сохраняет ожидания и тайм-ауты на TSynEvent. Тесты покрывают переход через границу буфера, готовность и Abort."
+      },
+      "impact": {
+        "en": "Delphi and FPC backends using TPipeStream keep the blocking interface; custom descendants can implement notification without a blocking wait. Descendants must call Abort before releasing notification resources.",
+        "fr": "Les serveurs Delphi et FPC qui utilisent TPipeStream gardent l’interface bloquante. Les classes dérivées peuvent notifier sans attente bloquante et doivent appeler Abort avant de libérer leurs ressources de notification.",
+        "zh": "使用 TPipeStream 的 Delphi 和 FPC 后端保留阻塞接口；自定义派生类可实现不阻塞的通知，并须在释放通知资源前调用 Abort。",
+        "ru": "Серверы Delphi и FPC сохраняют блокирующий интерфейс TPipeStream. Потомки могут уведомлять без блокирующего ожидания и должны вызвать Abort до освобождения ресурсов уведомления."
+      },
+      "api_changes": [
+        {
+          "symbol": "TPipeStreamAbstract",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "3fcb600ed9f304480acde2d78c98ef2a09652c89",
+      "category": "performance",
+      "severity": "medium",
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.fpcx64mm",
+        "mormot.net.async",
+        "mormot.net.http",
+        "test.net.proto"
+      ],
+      "headline": {
+        "en": "Streamed responses read directly into an empty send buffer",
+        "fr": "Les réponses en flux lisent directement dans un tampon d’envoi vide",
+        "zh": "流式响应直接读取到空发送缓冲区",
+        "ru": "Потоковый ответ читает данные прямо в пустой буфер отправки"
+      },
+      "what_changed": {
+        "en": "THttpRequestContext.ProcessBody reads streams and progressive files into an empty destination, or uses scratch space if output is pending. AfterWrite clears the completed request body. The optional allocator cache checks its scan limit before decrementing the cursor.",
+        "fr": "THttpRequestContext.ProcessBody lit les flux et fichiers progressifs directement dans une destination vide, ou utilise un tampon temporaire si une sortie attend. AfterWrite libère le corps de la requête terminée. Le cache mémoire facultatif vérifie la borne avant de reculer.",
+        "zh": "THttpRequestContext.ProcessBody 将流和渐进式文件读入空目标缓冲区；若有待发送数据则用临时缓冲区。AfterWrite 清空已完成的请求体。可选内存缓存先检查扫描边界再移动游标。",
+        "ru": "THttpRequestContext.ProcessBody читает потоки и дописываемые файлы в пустой буфер назначения, а при наличии данных на отправку использует временный. AfterWrite очищает тело завершённого запроса. Необязательный кэш проверяет границу перед сдвигом указателя."
+      },
+      "impact": {
+        "en": "Delphi and FPC backends can avoid a copy when the output buffer is empty. Idle keep-alive connections no longer retain the completed request body through InContent.",
+        "fr": "Les serveurs Delphi et FPC évitent une copie lorsque le tampon de sortie est vide. Une connexion persistante inactive ne conserve plus le corps terminé dans InContent.",
+        "zh": "发送缓冲区为空时，Delphi 和 FPC 后端可省去一次复制。空闲长连接不再通过 InContent 保留已完成的请求体。",
+        "ru": "Серверы Delphi и FPC избегают копирования при пустом буфере отправки. Простаивающее соединение keep-alive больше не удерживает тело завершённого запроса в InContent."
+      }
+    },
+    {
+      "sha": "bf41adc73192c9d26277dcce8d71624f58ae4194",
+      "category": "performance",
+      "severity": "medium",
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.fpcx64mm"
+      ],
+      "headline": {
+        "en": "The FPC server profile no longer enables the large-block cache",
+        "fr": "Le profil serveur FPC n’active plus le cache de grands blocs",
+        "zh": "FPC 服务器配置不再启用大块缓存",
+        "ru": "Серверный профиль FPC больше не включает кэш крупных блоков"
+      },
+      "what_changed": {
+        "en": "FPCMM_SERVER stops defining FPCMM_LARGECACHE in mormot.core.fpcx64mm. FPCMM_BOOST still enables it, or it can be defined explicitly. The cache keeps at most 64 blocks and 64 MiB total, with a 32 MiB per-block limit.",
+        "fr": "FPCMM_SERVER ne définit plus FPCMM_LARGECACHE dans mormot.core.fpcx64mm. FPCMM_BOOST l’active toujours, et une définition explicite reste possible. Le cache conserve au plus 64 blocs et 64 Mio au total, avec 32 Mio par bloc.",
+        "zh": "mormot.core.fpcx64mm 中的 FPCMM_SERVER 不再定义 FPCMM_LARGECACHE。FPCMM_BOOST 仍会启用它，也可显式定义。缓存最多保留 64 块、总计 64 MiB，单块上限为 32 MiB。",
+        "ru": "FPCMM_SERVER больше не определяет FPCMM_LARGECACHE в mormot.core.fpcx64mm. Его по-прежнему включает FPCMM_BOOST, либо его можно задать явно. Кэш ограничен 64 блоками и 64 МиБ суммарно, до 32 МиБ на блок."
+      },
+      "impact": {
+        "en": "FPC x86-64 backends with the standard server profile stop retaining freed large blocks in this cache. Workloads repeatedly allocating large buffers may trade less retained memory for more allocation work. Delphi is unaffected.",
+        "fr": "Les serveurs FPC x86-64 utilisant le profil standard ne gardent plus les grands blocs libérés dans ce cache. Les charges à allocations répétées peuvent réduire la mémoire retenue en contrepartie de davantage de travail d’allocation. Delphi n’est pas concerné.",
+        "zh": "使用标准服务器配置的 FPC x86-64 后端不再在此缓存中保留释放的大块。反复分配大缓冲区的负载可能减少内存保留，但增加分配开销。Delphi 不受影响。",
+        "ru": "Серверы FPC x86-64 со стандартным профилем перестают удерживать освобождённые крупные блоки в этом кэше. При частых крупных выделениях удержание памяти может снизиться, а затраты на выделение вырасти. Delphi не затронут."
+      },
+      "action_detail": {
+        "en": "Measure RSS and throughput under your FPC workload before opting into FPCMM_LARGECACHE.",
+        "fr": "Mesurer le RSS et le débit sous votre charge FPC avant d’activer FPCMM_LARGECACHE.",
+        "zh": "启用 FPCMM_LARGECACHE 前，在实际 FPC 负载下测量 RSS 和吞吐量。",
+        "ru": "Измерьте RSS и пропускную способность на своей нагрузке FPC перед включением FPCMM_LARGECACHE."
+      }
+    },
+    {
+      "sha": "2706d655d2e85377f5642a1e9b39b33f5a74c3f3",
+      "category": "performance",
+      "severity": "low",
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.http"
+      ],
+      "headline": {
+        "en": "The async proxy keeps reusable output storage",
+        "fr": "Le proxy asynchrone conserve ses tampons de sortie",
+        "zh": "异步代理保留可复用的输出缓冲区",
+        "ru": "Асинхронный прокси сохраняет переиспользуемые буферы вывода"
+      },
+      "what_changed": {
+        "en": "TAsyncConnectionRelay.SendPending reserves the relay slot plus 32 bytes for Append without shrinking existing storage. AfterWrite resets the HTTP scratch buffer instead of clearing its capacity.",
+        "fr": "TAsyncConnectionRelay.SendPending réserve la taille du bloc de relais plus 32 octets pour Append sans réduire le tampon existant. AfterWrite réinitialise le tampon HTTP sans libérer sa capacité.",
+        "zh": "TAsyncConnectionRelay.SendPending 为 Append 预留中继块大小再加 32 字节，不缩减现有空间。AfterWrite 重置 HTTP 临时缓冲区而不释放容量。",
+        "ru": "TAsyncConnectionRelay.SendPending резервирует размер блока ретрансляции плюс 32 байта для Append, не уменьшая буфер. AfterWrite сбрасывает временный HTTP-буфер, сохраняя его ёмкость."
+      },
+      "impact": {
+        "en": "Long-lived Delphi and FPC proxy connections can perform fewer buffer allocations by retaining storage for reuse. No public API change is required.",
+        "fr": "Les connexions longues des proxys Delphi et FPC peuvent réutiliser leurs tampons et réduire les allocations. Aucun changement d’API publique n’est requis.",
+        "zh": "Delphi 和 FPC 代理的长连接可通过复用缓冲区减少分配。不需要修改公共 API。",
+        "ru": "Долгоживущие подключения прокси Delphi и FPC могут реже выделять память за счёт переиспользования буферов. Публичный API не меняется."
+      }
+    },
+    {
+      "sha": "be9bdd5f08e109eb9c8ff848603c330b3e5b862b",
+      "category": "chore",
+      "severity": "low",
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.acme",
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "mormot.net.sock"
+      ],
+      "headline": {
+        "en": "Network conditions and comments are reformatted",
+        "fr": "Les conditions et commentaires réseau sont remis en forme",
+        "zh": "网络条件表达式和注释调整格式",
+        "ru": "Условия и комментарии сетевого кода переформатированы"
+      },
+      "what_changed": {
+        "en": "The network units reflow existing conditions, calls and comments in the TLS, HTTP proxy and ACME paths.",
+        "fr": "Les unités réseau remettent en forme des conditions, des appels et des commentaires existants dans les chemins TLS, proxy HTTP et ACME.",
+        "zh": "网络单元重新排版 TLS、HTTP 代理和 ACME 路径中现有的条件、调用和注释。",
+        "ru": "В сетевых модулях изменено форматирование существующих условий, вызовов и комментариев в TLS, HTTP-прокси и ACME."
+      },
+      "impact": {
+        "en": "The diff does not change application behaviour or the public interface for Delphi or FPC backends.",
+        "fr": "Le diff ne change ni le comportement applicatif ni l’interface publique pour Delphi ou FPC.",
+        "zh": "此差异不改变 Delphi 或 FPC 后端的应用行为或公共接口。",
+        "ru": "Изменение не затрагивает поведение приложений и публичный интерфейс Delphi или FPC."
+      }
+    },
+    {
+      "sha": "2445a780143f2ae1a3ea582caa8f3dc19ee980a1",
+      "category": "feature",
+      "severity": "medium",
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.server",
+        "test.net.proto"
+      ],
+      "headline": {
+        "en": "POSIX async workers can send large responses directly",
+        "fr": "Les workers asynchrones POSIX peuvent envoyer directement les grosses réponses",
+        "zh": "POSIX 异步工作线程可直接发送大型响应",
+        "ru": "Асинхронные потоки POSIX могут отправлять крупные ответы напрямую"
+      },
+      "what_changed": {
+        "en": "hsoWriteDirect enables continued sends from the async worker on POSIX with more than one pool thread, until a short write or pending reads require yielding. Windows keeps its IOCP direct path. The earlier option names remain documented compatibility aliases.",
+        "fr": "hsoWriteDirect permet au worker asynchrone POSIX de poursuivre l’envoi si le pool compte plusieurs threads, jusqu’à une écriture partielle ou des lectures en attente. Windows garde son chemin IOCP direct. Les anciens noms restent des alias de compatibilité documentés.",
+        "zh": "在 POSIX 且线程池有多个线程时，hsoWriteDirect 让异步工作线程继续发送，遇到部分写入或待读取时让出。Windows 保留 IOCP 直接发送路径；旧选项名仍是文档标注的兼容别名。",
+        "ru": "На POSIX hsoWriteDirect позволяет рабочему потоку продолжать отправку при многопоточном пуле, пока запись не станет частичной или не появятся ожидающие чтения. Windows сохраняет прямой путь IOCP. Старые имена остались документированными псевдонимами."
+      },
+      "impact": {
+        "en": "Delphi and FPC POSIX servers can opt into parallel sending for large responses, with a potential CPU cost. THttpProxyServer still selects direct writes by default only on IOCP builds.",
+        "fr": "Les serveurs POSIX Delphi et FPC peuvent activer l’envoi parallèle de grosses réponses, avec un coût CPU possible. THttpProxyServer ne l’active toujours par défaut que dans les builds IOCP.",
+        "zh": "Delphi 和 FPC 的 POSIX 服务器可选择并行发送大型响应，可能增加 CPU 开销。THttpProxyServer 仍只在 IOCP 构建中默认开启。",
+        "ru": "Серверы Delphi и FPC на POSIX могут включить параллельную отправку крупных ответов ценой возможного роста нагрузки на CPU. THttpProxyServer по умолчанию включает прямую запись только в сборках IOCP."
+      },
+      "action_detail": {
+        "en": "If enabling hsoWriteDirect on POSIX, compare throughput, CPU and latency with concurrent readers on the edition head.",
+        "fr": "Si hsoWriteDirect est activé sous POSIX, comparer débit, CPU et latence avec des lectures concurrentes sur la dernière révision de l’édition.",
+        "zh": "若在 POSIX 上启用 hsoWriteDirect，请在本期末尾修订上比较并发读取时的吞吐量、CPU 和延迟。",
+        "ru": "При включении hsoWriteDirect на POSIX сравните пропускную способность, CPU и задержки при параллельном чтении на последней ревизии выпуска."
+      },
+      "api_changes": [
+        {
+          "symbol": "hsoWriteDirect",
+          "change": "added"
+        },
+        {
+          "symbol": "acoWriteDirect",
+          "change": "added"
+        },
+        {
+          "symbol": "paoWriteDirect",
+          "change": "added"
+        },
+        {
+          "symbol": "hsoIocpWriteDirect",
+          "change": "deprecated",
+          "note": {
+            "en": "Documented alias for hsoWriteDirect; still accepted in source.",
+            "fr": "Alias documenté de hsoWriteDirect, toujours accepté dans le code.",
+            "zh": "hsoWriteDirect 的文档标注别名，源码仍可使用。",
+            "ru": "Документированный псевдоним hsoWriteDirect, по-прежнему допустимый в исходниках."
+          }
+        },
+        {
+          "symbol": "acoIocpWriteDirect",
+          "change": "deprecated",
+          "note": {
+            "en": "Documented alias for acoWriteDirect; still accepted in source.",
+            "fr": "Alias documenté de acoWriteDirect, toujours accepté dans le code.",
+            "zh": "acoWriteDirect 的文档标注别名，源码仍可使用。",
+            "ru": "Документированный псевдоним acoWriteDirect, по-прежнему допустимый в исходниках."
+          }
+        }
+      ]
+    }
+  ]
+}
