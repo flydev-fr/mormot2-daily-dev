@@ -1,0 +1,1229 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-14",
+  "edition_title": {
+    "en": "WAPT proxy streaming returns as database consistency fixes land",
+    "fr": "Le proxy WAPT retrouve le streaming, SQLite et IBX fiabilisent les transactions",
+    "zh": "WAPT 恢复流式代理，数据库一致性获修复",
+    "ru": "Потоковый прокси WAPT возвращается, исправлена согласованность БД"
+  },
+  "intro": {
+    "en": "The async reverse proxy now streams in both directions, restores WAPT connection affinity and detects stalled exchanges. SQLite and IBX fixes protect transaction state, and the ORM corrects stale cache entries and batch handling. MongoDB cursors can continue past the first batch.",
+    "fr": "Le proxy inverse asynchrone transmet en flux dans les deux sens, rétablit l’affinité WAPT et détecte les échanges bloqués. SQLite et IBX protègent mieux l’état des transactions ; l’ORM corrige le cache et le traitement des lots. Les curseurs MongoDB reprennent au-delà du premier lot.",
+    "zh": "异步反向代理支持双向流式传输，恢复 WAPT 连接亲和性并检测停滞。SQLite 与 IBX 修复事务状态，ORM 修正陈旧缓存和批处理。MongoDB 游标可继续读取第一批之后的数据。",
+    "ru": "Асинхронный обратный прокси передаёт данные потоком в обе стороны, возвращает привязку WAPT и обнаруживает зависания. SQLite и IBX защищают состояние транзакций, ORM исправляет кэш и пакеты. Курсоры MongoDB продолжают чтение после первой порции."
+  },
+  "tldr": {
+    "en": [
+      "The async proxy streams request and response bodies and supports bodyless WebSocket upgrades.",
+      "WAPT reverse routes regain origin affinity; stalls are detected from byte progress.",
+      "SQLite rejects overlapping transactions and clears cached rows on rollback; IBX checks actual Firebird state.",
+      "MongoDB cursors fetch additional batches when the reply uses lowercase id."
+    ],
+    "fr": [
+      "Le proxy asynchrone transmet les corps en flux et prend en charge les mises à niveau WebSocket sans corps.",
+      "Les routes inverses WAPT retrouvent l’affinité amont ; le proxy détecte les échanges sans progression.",
+      "SQLite refuse les transactions qui se chevauchent et purge le cache au rollback ; IBX vérifie l’état Firebird réel.",
+      "Les curseurs MongoDB lisent les lots suivants lorsque la réponse utilise id en minuscules."
+    ],
+    "zh": [
+      "异步代理支持流式请求与响应体及无请求体 WebSocket 升级。",
+      "WAPT 反向路由恢复源站亲和性；代理根据字节传输进度检测停滞。",
+      "SQLite 拒绝重叠事务并在回滚时清除行缓存；IBX 检查 Firebird 的实际状态。",
+      "MongoDB 游标可在响应使用小写 id 时继续读取后续批次。"
+    ],
+    "ru": [
+      "Асинхронный прокси передаёт тела потоком и поддерживает переход на WebSocket без тела.",
+      "Обратные маршруты WAPT снова закрепляют соединение с источником; зависание определяется по продвижению байтов.",
+      "SQLite отклоняет перекрывающиеся транзакции и очищает кэш при откате; IBX проверяет состояние Firebird.",
+      "Курсоры MongoDB получают следующие порции, когда в ответе используется строчное id."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Stage 2.4.18747, which includes restored WAPT routes, proxy timeout and TLS batching follow-ups, and the SQLite batch-ID and transaction fixes. Do not stop at the initial stream refactor or first SQLite field-list change. No superseded_by records identify a later build. Verify rollback and batch persistence, then check WAPT affinity, early origin replies and stalled transfers under the deployed TLS provider.",
+    "fr": "Tester 2.4.18747 : la révision rétablit les routes WAPT et inclut les délais du proxy, les lectures TLS par lots et les correctifs SQLite d’ID et de transactions. Ne pas s’arrêter à la refonte initiale ni au premier correctif de colonnes SQLite. Aucun superseded_by ne désigne une révision ultérieure. Vérifier rollback et persistance, puis affinité WAPT, réponses amont anticipées et transferts bloqués avec le moteur TLS déployé.",
+    "zh": "先验证 2.4.18747，其中包括 WAPT 路由恢复、代理超时、TLS 批量读取及 SQLite 批次 ID 和事务修复。不要停在最初的流重构或 SQLite 字段列表修复处。superseded_by 未指向更新版本。先检查回滚与批次持久化，再在实际 TLS 提供程序上验证 WAPT 亲和性、源站提前响应与停滞传输。",
+    "ru": "Проверяйте 2.4.18747 с восстановленными маршрутами WAPT, тайм-аутами прокси, пакетным чтением TLS и исправлениями ID и транзакций SQLite. Не останавливайтесь на начальной переработке потоков или первом исправлении списков полей. superseded_by не указывает более позднюю сборку. Проверьте откат и сохранение пакетов, затем привязку WAPT, ранние ответы и зависшие передачи с вашим провайдером TLS."
+  },
+  "notes": {
+    "en": "Source and test diffs were reviewed; no Delphi or FPC runtime tests or benchmarks were run for this edition.",
+    "fr": "Les diffs du code et des tests ont été examinés ; aucun test d’exécution Delphi ou FPC ni benchmark n’a été réalisé pour cette édition.",
+    "zh": "已审查源码和测试差异，本期未执行 Delphi 或 FPC 运行测试或基准测试。",
+    "ru": "Изучены изменения кода и тестов; запуски тестов Delphi или FPC и замеры производительности не выполнялись."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "Async proxy streaming and connection lifecycle",
+        "fr": "Flux asynchrones et cycle de vie des connexions du proxy",
+        "zh": "异步代理流式传输与连接生命周期",
+        "ru": "Потоковый прокси и жизненный цикл соединений"
+      },
+      "summary": {
+        "en": "The proxy replaces its separate HTTP relay with streams, then restores WAPT affinity and adds stall detection and buffer controls.",
+        "fr": "Le proxy remplace son relais HTTP dédié par des flux, rétablit l’affinité WAPT et ajoute des contrôles de délai et de taille de tampon.",
+        "zh": "代理用流替代独立 HTTP 中继，随后恢复 WAPT 亲和性，并增加停滞检测和缓冲控制。",
+        "ru": "Прокси заменяет отдельный HTTP-обмен потоками, возвращает привязку WAPT и добавляет контроль зависаний и размеров буферов."
+      },
+      "shas": [
+        "3c648f2a3778617d607420ce8a0aab434e89b0df",
+        "2111d57ead2620efe9ab17a4e83acae5c5b8f980",
+        "d34cb39cb0d0d202293054352ed124f777fa7f41",
+        "eaa1757d8d72e13b320a4c778c3a1fedc76ae303",
+        "b30e6643bd3184fee5b1aaeab7d8fff582082c30",
+        "08ca82fcf1aef7ebe1e6c42c873d7788e413a55a",
+        "dc6a718a64f8c06db2027664a36cf5ff92b3f28c",
+        "b1199c6c686656e172280953b527f1588d2a1e25",
+        "63983edc2f065feefb82f152eeb52e59769e6a91",
+        "3294e722db11ac6f27050f6fa547b5c9c35e5d76",
+        "777e5e299c73b8d1fe6ee2e5570ab9af62b4b126",
+        "9c34e4ed3255ceb815f61aabcfa745257dc02a05",
+        "f887b60d3166b7bde891384236b63a2791d2be3b",
+        "c0d59d85640c935dcf172ef64ff32640fc224a14",
+        "9c43cf3163131c2da1dc48abd5092eb169103861"
+      ]
+    },
+    {
+      "title": {
+        "en": "ORM and database consistency",
+        "fr": "Cohérence ORM et bases de données",
+        "zh": "ORM 与数据库一致性",
+        "ru": "Согласованность ORM и баз данных"
+      },
+      "summary": {
+        "en": "Transaction guards and rollback cleanup protect pending writes and cached reads. Batch fixes keep different field lists and ID ranges consistent.",
+        "fr": "Les contrôles de transaction et le nettoyage au rollback protègent écritures en attente et lectures en cache. Les correctifs de lots maintiennent la cohérence des colonnes et des ID.",
+        "zh": "事务保护与回滚清理维护待提交写入和缓存读取。批次修复确保不同列列表与 ID 范围一致。",
+        "ru": "Проверки транзакций и очистка при откате защищают ожидающие записи и кэш. Исправления пакетов сохраняют согласованность полей и ID."
+      },
+      "shas": [
+        "80bfb37efa3dadca3d91ba789af220b55e46dc87",
+        "6289463a555345c5dd835e5d193e546c6c55d656",
+        "957ca5065b3a752a4b88f3961b429adfea7949ef",
+        "7287e05834307fbc0d6816fa7d054302d92f29e1",
+        "077c4f8cd645ebeb3545cb25eb8660659a8d403c",
+        "f9f9fc613b0fa37fc16166d0a6a0d9f5180b223f",
+        "3e0f8a14980ab045acb8fcc8bbdaa14824d089f7",
+        "77f6d753457cd89e49320a21ab21c6f0445f1285"
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "sha": "9c43cf3163131c2da1dc48abd5092eb169103861",
+      "headline": {
+        "en": "Async HTTPS batches plaintext from multiple TLS records",
+        "fr": "HTTPS asynchrone regroupe les lectures de plusieurs enregistrements TLS",
+        "zh": "异步 HTTPS 批量读取多个 TLS 记录",
+        "ru": "Асинхронный HTTPS читает несколько записей TLS за проход"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TPollAsyncSockets.ProcessRead continues reading established one-shot HTTP TLS connections up to ReadMaxBytes without waiting after each successful read. The handshake and plain TCP paths keep their prior batching rules.",
+        "fr": "TPollAsyncSockets.ProcessRead poursuit les lectures TLS HTTP à notification unique jusqu’à ReadMaxBytes, sans attendre après une lecture réussie. La négociation et le TCP sans TLS gardent leurs règles.",
+        "zh": "TPollAsyncSockets.ProcessRead 对已建立的单次通知 HTTP TLS 连接持续读取至 ReadMaxBytes，成功读取后不等待。握手与明文 TCP 路径保留原有规则。",
+        "ru": "TPollAsyncSockets.ProcessRead читает установленные HTTP TLS-соединения с одноразовыми уведомлениями до ReadMaxBytes без ожидания после удачного чтения. Рукопожатие и обычный TCP сохраняют прежние правила."
+      },
+      "impact": {
+        "en": "Delphi and FPC HTTPS uploads can hand more plaintext to the parser per wake-up. Throughput depends on the TLS provider and workload.",
+        "fr": "Les envois HTTPS Delphi et FPC peuvent livrer davantage de données déchiffrées au parseur à chaque réveil. Le débit dépend du fournisseur TLS et de la charge.",
+        "zh": "Delphi 和 FPC 的 HTTPS 上传每次唤醒可向解析器交付更多明文。吞吐量取决于 TLS 提供程序和负载。",
+        "ru": "Загрузки HTTPS в Delphi и FPC могут передавать парсеру больше открытых данных за пробуждение. Пропускная способность зависит от провайдера TLS и нагрузки."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "action_detail": {
+        "en": "Compare upload throughput and latency for fixed-length and chunked requests on the TLS backend you deploy.",
+        "fr": "Comparer le débit et la latence des envois de taille fixe et segmentés avec le moteur TLS déployé.",
+        "zh": "在实际部署的 TLS 后端比较定长与分块上传的吞吐量和延迟。",
+        "ru": "Сравните пропускную способность и задержку запросов фиксированной длины и порционных запросов на своём провайдере TLS."
+      }
+    },
+    {
+      "sha": "c0d59d85640c935dcf172ef64ff32640fc224a14",
+      "headline": {
+        "en": "Proxy pipe sizes and receive batches become configurable",
+        "fr": "Le proxy permet de régler les tampons et les lots de lecture",
+        "zh": "代理可配置管道容量与读取批量",
+        "ru": "Прокси позволяет настраивать буферы и размер пакетного чтения"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyServerMainSettings adds StreamBufferKB and ReadBatchKB in KiB. StreamBufferKB accepts powers of two from 32 to 1024; ReadBatchKB accepts multiples of 32 in that range. Zero resolves to 32 KiB for TLS, 32-bit or at most 1 GiB of RAM (also unknown RAM), otherwise 64 KiB for streams; reads inherit that size.",
+        "fr": "THttpProxyServerMainSettings ajoute StreamBufferKB et ReadBatchKB en Kio. Le premier prend une puissance de deux de 32 à 1024, le second un multiple de 32 dans cette plage. À zéro, le tampon vaut 32 Kio sous TLS, en 32 bits ou avec au plus 1 Gio de RAM (ou RAM inconnue), sinon 64 Kio ; la lecture hérite de cette taille.",
+        "zh": "THttpProxyServerMainSettings 新增以 KiB 为单位的 StreamBufferKB 和 ReadBatchKB。前者接受 32 至 1024 的二次幂，后者接受该范围内 32 的倍数。设为零时，TLS、32 位、内存不超过 1 GiB 或未知时管道用 32 KiB，否则用 64 KiB；读取批量继承此值。",
+        "ru": "THttpProxyServerMainSettings добавляет StreamBufferKB и ReadBatchKB в КиБ. Первое — степень двойки от 32 до 1024, второе — кратное 32 в тех же пределах. Ноль даёт 32 КиБ для TLS, 32-битных сборок, ОЗУ до 1 ГиБ или неизвестного объёма, иначе 64 КиБ; чтение наследует этот размер."
+      },
+      "impact": {
+        "en": "The shared proxy socket pool and the request and response pipes use the resolved sizes. Larger values trade more memory per active stream for larger batches; invalid explicit values fail configuration validation.",
+        "fr": "Le pool de sockets partagé et les flux de requête et de réponse utilisent les tailles résolues. Les augmenter consomme plus de mémoire par flux actif ; des valeurs explicites invalides font échouer la validation.",
+        "zh": "共享套接字池和请求、响应管道使用解析后的大小。调大可扩大批量，但增加每条活跃流的内存；无效显式值无法通过配置校验。",
+        "ru": "Общий пул сокетов и каналы запроса и ответа используют рассчитанные размеры. Увеличение даёт более крупные порции ценой памяти на поток; неверные значения не проходят проверку."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServerMainSettings.StreamBufferKB",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyServerMainSettings.ReadBatchKB",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyServerMainSettings.ResolveBufferSizes",
+          "change": "added"
+        },
+        {
+          "symbol": "TPollAsyncSockets.WriteMaxBytes",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "f887b60d3166b7bde891384236b63a2791d2be3b",
+      "headline": {
+        "en": "Async workers can encrypt a response batch directly",
+        "fr": "Les workers asynchrones peuvent chiffrer un lot de réponse",
+        "zh": "异步工作线程可直接加密一批响应",
+        "ru": "Асинхронные потоки могут шифровать порцию ответа напрямую"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "On non-IOCP builds, TPollAsyncSockets.WriteAfterDrain can send one resumed TLS buffer from a reader worker even when reads are pending; subsequent buffers follow the normal direct-write policy.",
+        "fr": "Hors IOCP, TPollAsyncSockets.WriteAfterDrain peut envoyer un tampon TLS depuis un worker de lecture malgré des lectures en attente ; les suivants suivent la politique habituelle.",
+        "zh": "在非 IOCP 构建中，即使有待读取，TPollAsyncSockets.WriteAfterDrain 也可由读取工作线程发送一个恢复后的 TLS 缓冲区；后续缓冲区遵循常规策略。",
+        "ru": "Без IOCP TPollAsyncSockets.WriteAfterDrain может отправить один возобновлённый буфер TLS из потока чтения даже при ожидающих чтениях; следующие буферы идут по обычным правилам."
+      },
+      "impact": {
+        "en": "Delphi and FPC HTTPS proxies can distribute some encryption work across existing reader workers. No speedup is established by the diff.",
+        "fr": "Les proxys HTTPS Delphi et FPC peuvent répartir une partie du chiffrement entre les workers de lecture existants. Le diff ne démontre aucun gain chiffré.",
+        "zh": "Delphi 和 FPC 的 HTTPS 代理可将部分加密分配给现有读取工作线程。差异本身未证实性能提升。",
+        "ru": "HTTPS-прокси Delphi и FPC могут распределять часть шифрования между существующими потоками чтения. Ускорение по этому изменению не измерено."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy"
+      ]
+    },
+    {
+      "sha": "62bc0eac5406273e231ad0c001da9db5660d7829",
+      "headline": {
+        "en": "Async proxy tests cover upload limits and route callbacks",
+        "fr": "Les tests du proxy couvrent les limites d’envoi et les callbacks",
+        "zh": "异步代理测试覆盖上传限制和路由回调",
+        "ru": "Тесты прокси охватывают лимиты загрузки и обработчики маршрутов"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "test.net.proto adds range forwarding, larger upload checks, a chunked upload over a reused origin connection and authorization checks for WebSocket upgrades.",
+        "fr": "test.net.proto ajoute la transmission des plages, des cas d’envoi volumineux et segmenté sur une connexion réutilisée, et des contrôles d’autorisation WebSocket.",
+        "zh": "test.net.proto 新增范围转发、大上传、复用源站连接的分块上传及 WebSocket 升级授权检查。",
+        "ru": "test.net.proto добавляет пересылку диапазонов, крупные загрузки, порционную загрузку по повторно используемому соединению и проверки авторизации WebSocket."
+      },
+      "impact": {
+        "en": "Only regression coverage changes; Delphi and FPC application behavior is unchanged by this commit.",
+        "fr": "Seule la couverture de régression change ; le comportement applicatif Delphi et FPC reste identique.",
+        "zh": "仅改变回归覆盖，不改变 Delphi 或 FPC 应用行为。",
+        "ru": "Меняется только покрытие регрессий, не поведение приложений Delphi и FPC."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.net.proto"
+      ]
+    },
+    {
+      "sha": "9c34e4ed3255ceb815f61aabcfa745257dc02a05",
+      "headline": {
+        "en": "Async responses distinguish a busy connection from a closed one",
+        "fr": "Une réponse asynchrone distingue une connexion occupée d’une connexion fermée",
+        "zh": "异步响应区分连接繁忙与连接关闭",
+        "ru": "Асинхронный ответ различает занятое и закрытое соединения"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TAsyncConnections adds a TNetResult overload of ConnectionFindAndWaitLock. THttpAsyncServer treats lock contention as backpressure in LockChunkConnection and stops waiting immediately when the handle is gone. WAPT proxy documentation is updated.",
+        "fr": "TAsyncConnections ajoute une surcharge de ConnectionFindAndWaitLock renvoyant TNetResult. LockChunkConnection traite la contention comme une contre-pression et THttpAsyncServer cesse d’attendre si le handle a disparu. La documentation WAPT est mise à jour.",
+        "zh": "TAsyncConnections 增加返回 TNetResult 的 ConnectionFindAndWaitLock 重载。LockChunkConnection 将锁竞争视为背压，句柄消失时 THttpAsyncServer 立即停止等待。WAPT 文档同步更新。",
+        "ru": "TAsyncConnections добавляет перегрузку ConnectionFindAndWaitLock с TNetResult. LockChunkConnection считает занятый замок обратным давлением, а THttpAsyncServer прекращает ожидание исчезнувшего дескриптора. Обновлена документация WAPT."
+      },
+      "impact": {
+        "en": "Delphi and FPC producers can distinguish retryable contention from a disconnected peer rather than treating both outcomes as closure.",
+        "fr": "Les producteurs Delphi et FPC distinguent la contention temporaire d’une déconnexion, au lieu de traiter les deux comme une fermeture.",
+        "zh": "Delphi 和 FPC 生产者可区分可重试的锁竞争和对端断开，而非一律视为关闭。",
+        "ru": "Производители Delphi и FPC могут отличить временную конкуренцию за замок от ухода клиента."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TAsyncConnections.ConnectionFindAndWaitLock",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "777e5e299c73b8d1fe6ee2e5570ab9af62b4b126",
+      "headline": {
+        "en": "Stalled proxy exchanges time out on lack of byte progress",
+        "fr": "Le proxy interrompt les échanges sans progression",
+        "zh": "代理在传输字节数停止增长时超时",
+        "ru": "Прокси завершает обмен при отсутствии продвижения данных"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpProxyUpstream tracks combined frontend and upstream byte counters. Idle checks use ServerKeepAliveTimeOut in seconds after conversion, or 30 seconds if zero. A timeout can return HTTP 504 before downstream output starts; a parked origin also gets checked on idle.",
+        "fr": "THttpProxyUpstream suit les octets cumulés des deux connexions. Les contrôles utilisent ServerKeepAliveTimeOut converti en secondes, ou 30 secondes si zéro. Une expiration peut renvoyer HTTP 504 avant le début de la réponse ; une connexion amont réservée est aussi surveillée.",
+        "zh": "THttpProxyUpstream 跟踪前端和上游累计字节。空闲检查使用转换成秒的 ServerKeepAliveTimeOut，设为零时用 30 秒。响应尚未开始时超时可返回 HTTP 504；空闲保留的源站连接也会被检查。",
+        "ru": "THttpProxyUpstream следит за суммой байтов двух соединений. Проверка использует ServerKeepAliveTimeOut после перевода в секунды либо 30 секунд при нуле. До начала выдачи возможен HTTP 504; припаркованное соединение также проверяется."
+      },
+      "impact": {
+        "en": "Delphi and FPC proxy backends can close stalled exchanges while allowing active transfers to continue. Test timeout handling both before and after sending response headers.",
+        "fr": "Les proxys Delphi et FPC peuvent fermer les échanges bloqués tout en laissant avancer les transferts actifs. Vérifier les délais avant et après l’envoi des en-têtes.",
+        "zh": "Delphi 和 FPC 代理可关闭停滞交换并保留仍在传输的连接。应检查响应头发送前后的超时处理。",
+        "ru": "Прокси Delphi и FPC могут завершать зависшие обмены, не прерывая активную передачу. Проверьте тайм-аут до и после выдачи заголовков."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TPollAsyncConnection.TryLock",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "TPollAsyncConnection.TransferredBytes",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncConnection.OnIdle",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncConnections.ConnectionFindAndTryLock",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncConnections.ConnectionFindAndWaitLock",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "THttpAsyncClientConnection.RequestTimeout",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncClientConnection.TimedOut",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncClientConnections.StartRequest",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "f5b6753cfa10fabeb47bff572a6be3c492cf38d8",
+      "headline": {
+        "en": "Variant datasets handle missing fields and refine column types",
+        "fr": "Les jeux de données Variant gèrent les champs absents",
+        "zh": "Variant 数据集处理缺失字段并细化列类型",
+        "ru": "Наборы Variant учитывают пропущенные поля и уточняют типы"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDocVariantArrayDataSet validates DataCount, takes names from the first object and refines null, unknown and integer types from later rows. Field lookup checks each row’s actual layout and case-sensitivity setting.",
+        "fr": "TDocVariantArrayDataSet valide DataCount, prend les noms du premier objet et affine les types nuls, inconnus et entiers grâce aux lignes suivantes. La recherche respecte la disposition et la casse de chaque ligne.",
+        "zh": "TDocVariantArrayDataSet 检查 DataCount，以首个对象确定列名，再根据后续行细化空值、未知及整数类型。字段查找遵守每行实际布局和大小写设置。",
+        "ru": "TDocVariantArrayDataSet проверяет DataCount, берёт имена из первого объекта и уточняет пустые, неизвестные и целые типы по следующим строкам. Поиск учитывает поля и регистр каждой строки."
+      },
+      "impact": {
+        "en": "VCL and LCL consumers with sparse rows can read missing fields as absent instead of indexing past the row. Inferred field types can change; explicitly typed columns still use the supplied types.",
+        "fr": "Les consommateurs VCL et LCL peuvent lire des lignes incomplètes sans dépasser leurs limites. Les types déduits peuvent changer ; les types explicites restent utilisés.",
+        "zh": "VCL 和 LCL 使用稀疏行时不会因缺少字段而越界。推断类型可能改变，显式类型仍被采用。",
+        "ru": "VCL и LCL читают разреженные строки без выхода за их границы. Выведенные типы могут измениться; явные типы сохраняются."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.rad.ui",
+        "test.core.data"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TDocVariantArrayDataSet.Create",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "DocVariantToDataSet",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "80bfb37efa3dadca3d91ba789af220b55e46dc87",
+      "headline": {
+        "en": "ORM reports failed inserts and persists deletion-only flushes",
+        "fr": "L’ORM signale les insertions échouées et persiste les suppressions seules",
+        "zh": "ORM 报告插入失败并持久化仅删除批次",
+        "ru": "ORM сообщает об ошибках вставки и сохраняет пакеты только с удалениями"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TRestOrmServerDB.MainEngineAdd returns zero when execution fails. TRestStorageInMemory.TrackChangesAndFlush handles pending deletions even when no rows remain, and EngineUpdate passes the modification mask to FillFrom.",
+        "fr": "TRestOrmServerDB.MainEngineAdd renvoie zéro en cas d’échec. TRestStorageInMemory.TrackChangesAndFlush traite les suppressions même si la table est vide, et EngineUpdate transmet le masque à FillFrom.",
+        "zh": "TRestOrmServerDB.MainEngineAdd 执行失败返回零。TRestStorageInMemory.TrackChangesAndFlush 在无剩余记录时仍处理待删除项，EngineUpdate 将修改掩码传给 FillFrom。",
+        "ru": "TRestOrmServerDB.MainEngineAdd возвращает ноль при ошибке. TRestStorageInMemory.TrackChangesAndFlush сбрасывает удаления даже при пустой таблице, а EngineUpdate передаёт маску изменений в FillFrom."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can distinguish failed SQLite inserts from successful adds. In-memory storage can persist deletion of its last row and track partial field changes.",
+        "fr": "Les services Delphi et FPC distinguent l’échec SQLite d’un ajout réussi. Le stockage mémoire peut persister la suppression de sa dernière ligne et suivre les champs modifiés.",
+        "zh": "Delphi 和 FPC 服务可区分 SQLite 插入失败与成功。内存存储可持久化最后一行删除并跟踪局部字段修改。",
+        "ru": "Сервисы Delphi и FPC отличают неудачную вставку SQLite от успешной. Хранилище в памяти может сохранить удаление последней строки и учитывать частичные обновления."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.sqlite3",
+        "mormot.orm.storage",
+        "test.orm.sqlite3"
+      ]
+    },
+    {
+      "sha": "6289463a555345c5dd835e5d193e546c6c55d656",
+      "headline": {
+        "en": "IBX cleanup and SQLite transaction guards preserve state",
+        "fr": "IBX et SQLite protègent l’état des transactions",
+        "zh": "IBX 清理和 SQLite 事务检查保护事务状态",
+        "ru": "IBX и SQLite сохраняют согласованное состояние транзакций"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSqlDBIbxConnection starts explicit transactions with taRollback, honors RollbackOnDisconnect and restores the counter after a failed rollback if still active. TSqlDBSQLite3Connection rejects a new begin while a previous logical transaction remains unfinished.",
+        "fr": "TSqlDBIbxConnection démarre avec taRollback, respecte RollbackOnDisconnect et rétablit le compteur après un échec si la transaction reste active. TSqlDBSQLite3Connection refuse une ouverture si une transaction logique reste inachevée.",
+        "zh": "TSqlDBIbxConnection 以 taRollback 启动显式事务，遵守 RollbackOnDisconnect，并在回滚失败且事务仍活动时恢复计数。TSqlDBSQLite3Connection 拒绝在旧逻辑事务未结束时再次开启。",
+        "ru": "TSqlDBIbxConnection запускает явные транзакции с taRollback, учитывает RollbackOnDisconnect и восстанавливает счётчик, если откат не завершил транзакцию. TSqlDBSQLite3Connection отклоняет начало при незавершённой логической транзакции."
+      },
+      "impact": {
+        "en": "Delphi and FPC database services should verify Firebird disconnect policy and explicit cleanup after a SQLite engine rollback before reusing pooled connections.",
+        "fr": "Les services Delphi et FPC doivent vérifier la politique de déconnexion Firebird et la finalisation après un rollback SQLite avant de réutiliser les connexions du pool.",
+        "zh": "Delphi 和 FPC 数据库服务复用池连接前，应检查 Firebird 断开策略及 SQLite 引擎回滚后的显式清理。",
+        "ru": "Сервисам Delphi и FPC стоит проверить политику отключения Firebird и явное завершение после отката SQLite перед возвратом соединения в пул."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.ibx",
+        "mormot.db.sql.sqlite3",
+        "test.orm.extdb"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBIbxConnection.Disconnect",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TSqlDBIbxConnection.Rollback",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TSqlDBSQLite3Connection.StartTransaction",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "3294e722db11ac6f27050f6fa547b5c9c35e5d76",
+      "headline": {
+        "en": "WAPT reverse routes return on the streaming proxy",
+        "fr": "Les routes inverses WAPT reviennent sur le proxy en flux",
+        "zh": "WAPT 反向路由恢复并采用流式代理",
+        "ru": "Обратные маршруты WAPT снова работают через потоковый прокси"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TWaptRouteSettings again configures plain TCP HTTP origins, with ConnectionAffinity by default on reverse routes and headers-only identity forwarding. ExecuteRoute applies the buffered cap only when it is not streaming.",
+        "fr": "TWaptRouteSettings reconfigure les origines HTTP sur TCP sans TLS, avec ConnectionAffinity par défaut pour les routes inverses et transmission d’identité sur les seuls en-têtes. ExecuteRoute ne plafonne que le chemin tamponné.",
+        "zh": "TWaptRouteSettings 恢复配置明文 TCP HTTP 源站，反向路由默认启用 ConnectionAffinity，身份转发只处理请求头。ExecuteRoute 仅在非流式路径应用缓冲上限。",
+        "ru": "TWaptRouteSettings снова настраивает обычные HTTP-источники по TCP, включая ConnectionAffinity по умолчанию для обратных маршрутов и передачу идентичности через заголовки. ExecuteRoute ограничивает только буферизованный путь."
+      },
+      "impact": {
+        "en": "WAPT backends can proxy eligible uploads without the internal buffered cap while still respecting route limits. Routes whose callbacks need request bodies remain buffered.",
+        "fr": "Les serveurs WAPT transmettent les envois compatibles sans la limite du tampon interne, tout en respectant les limites de route. Les callbacks qui ont besoin du corps restent sur le chemin tamponné.",
+        "zh": "WAPT 后端可流式转发合格上传，不受内部缓冲上限约束，但仍受路由限制。需要请求体的回调仍走缓冲路径。",
+        "ru": "WAPT может передавать подходящие загрузки без внутреннего лимита буфера, соблюдая лимиты маршрута. Обработчики, которым нужно тело, продолжают работать через буфер."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.net.proxy",
+        "mormot.rest.http.client",
+        "test.net.proto"
+      ]
+    },
+    {
+      "sha": "63983edc2f065feefb82f152eeb52e59769e6a91",
+      "headline": {
+        "en": "Proxy routes can bind one origin connection to a frontend",
+        "fr": "Le proxy peut réserver une connexion amont à chaque frontal",
+        "zh": "代理可将一条源站连接绑定到前端连接",
+        "ru": "Прокси может закрепить соединение с источником за клиентом"
+      },
+      "category": "feature",
+      "severity": "high",
+      "what_changed": {
+        "en": "ConnectionAffinity associates a reusable plain HTTP/1.1 TCP origin with a frontend connection. TAsyncConnections adds RequestClose and the reuse path adds QueueReuse and close notification; THttpAsyncServer adds AsyncResponseClose.",
+        "fr": "ConnectionAffinity associe une connexion HTTP/1.1 TCP sans TLS réutilisable à la connexion cliente. TAsyncConnections ajoute RequestClose, la réutilisation ajoute QueueReuse et la notification de fermeture, et THttpAsyncServer ajoute AsyncResponseClose.",
+        "zh": "ConnectionAffinity 将可复用的明文 HTTP/1.1 TCP 源站连接绑定到前端。TAsyncConnections 新增 RequestClose，复用路径新增 QueueReuse 和关闭通知，THttpAsyncServer 新增 AsyncResponseClose。",
+        "ru": "ConnectionAffinity связывает повторно используемое обычное соединение HTTP/1.1 по TCP с клиентом. Добавлены RequestClose, очередь QueueReuse, уведомление о закрытии и AsyncResponseClose."
+      },
+      "impact": {
+        "en": "Delphi and FPC reverse proxies can preserve connection-scoped origin sessions rather than sharing a backend socket between frontends. Check origin closure and frontend reconnection behavior before enabling affinity.",
+        "fr": "Les proxys Delphi et FPC peuvent conserver les sessions liées à la connexion amont sans partager son socket entre clients. Vérifier la fermeture amont et la reconnexion du client avant activation.",
+        "zh": "Delphi 和 FPC 反向代理可保留源站连接级会话，而不在前端间共享套接字。启用前检查源站关闭和前端重连。",
+        "ru": "Обратные прокси Delphi и FPC могут сохранять сессии, привязанные к соединению с источником, не деля сокет между клиентами. Перед включением проверьте закрытие источника и переподключение."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.lib.lizard",
+        "mormot.lib.zstd",
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.orm.server",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.ConnectionAffinity",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncConnections.RequestClose",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncClientConnections.QueueReuse",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncServerConnection.ConnectionObject",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncServer.AsyncResponseClose",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncServer.AsyncResponseStream",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "b1199c6c686656e172280953b527f1588d2a1e25",
+      "headline": {
+        "en": "Async HTTP clients can explicitly reuse idle origin sockets",
+        "fr": "Le client HTTP asynchrone peut réutiliser explicitement un socket amont",
+        "zh": "异步 HTTP 客户端可显式复用空闲源站套接字",
+        "ru": "Асинхронный HTTP-клиент может явно переиспользовать сокет"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpAsyncClientConnections.StartRequest accepts aKeepAlive and aReuseHandle for an idle plain HTTP/1.1 connection to the same origin; incomplete uploads make it non-reusable. RequestCallbacksHeadersOnly lets eligible routes stream despite header-only callbacks.",
+        "fr": "THttpAsyncClientConnections.StartRequest accepte aKeepAlive et aReuseHandle pour une connexion HTTP/1.1 sans TLS, inactive et vers la même origine. Un envoi incomplet empêche la réutilisation. RequestCallbacksHeadersOnly autorise le flux avec des callbacks limités aux en-têtes.",
+        "zh": "THttpAsyncClientConnections.StartRequest 接受 aKeepAlive 和 aReuseHandle，以复用到同一源站的空闲明文 HTTP/1.1 连接。未完成的上传禁止复用。RequestCallbacksHeadersOnly 允许只读请求头的回调与流式传输共存。",
+        "ru": "THttpAsyncClientConnections.StartRequest принимает aKeepAlive и aReuseHandle для простаивающего HTTP/1.1-соединения без TLS к тому же источнику. Незавершённая загрузка исключает повторное использование. RequestCallbacksHeadersOnly разрешает потоковую передачу с обработчиками заголовков."
+      },
+      "impact": {
+        "en": "Delphi and FPC code opting into reuse must retain only connections reported reusable. Mark callbacks as headers-only only when they never inspect the body.",
+        "fr": "Le code Delphi et FPC qui active la réutilisation ne doit garder que les connexions réutilisables. Déclarer les callbacks limités aux en-têtes uniquement s’ils ne lisent pas le corps.",
+        "zh": "启用复用的 Delphi 和 FPC 代码只能保留标为可复用的连接。只有回调不读取请求体时才应标记为仅请求头。",
+        "ru": "Delphi и FPC должны сохранять лишь соединения, признанные пригодными для повторного использования. Помечайте обработчики как работающие только с заголовками, если они не читают тело."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncClientConnections.StartRequest",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "THttpAsyncClientConnection.KeepAlive",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.RequestCallbacksHeadersOnly",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "957ca5065b3a752a4b88f3961b429adfea7949ef",
+      "headline": {
+        "en": "SQLite batches keep advancing IDs when fields change",
+        "fr": "Les lots SQLite préservent la progression des ID",
+        "zh": "SQLite 批次切换字段时继续递增 ID",
+        "ru": "Пакеты SQLite сохраняют рост ID при смене полей"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "InternalBatchDirectOne preserves the prior ID maximum across a field-list flush and rereads TableMaxID to account for triggers.",
+        "fr": "InternalBatchDirectOne conserve l’ancien maximum des ID après un changement de colonnes et relit TableMaxID pour tenir compte des triggers.",
+        "zh": "InternalBatchDirectOne 在字段列表切换并刷新后保留先前的最大 ID，并重新读取 TableMaxID 以计入触发器。",
+        "ru": "InternalBatchDirectOne сохраняет предыдущий максимум ID при сбросе пакета и перечитывает TableMaxID с учётом триггеров."
+      },
+      "impact": {
+        "en": "Delphi and FPC SQLite ORM batches no longer restart allocation below the previous batch watermark when the inserted fields change.",
+        "fr": "Les lots ORM SQLite Delphi et FPC ne réattribuent plus d’ID sous le maximum du lot précédent quand les colonnes changent.",
+        "zh": "Delphi 和 FPC 的 SQLite ORM 插入批次更换字段时不再从先前批次的高水位以下分配 ID。",
+        "ru": "В ORM SQLite для Delphi и FPC смена полей больше не возвращает выдачу ID ниже максимума предыдущего пакета."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.sqlite3",
+        "test.orm.sqlite3"
+      ]
+    },
+    {
+      "sha": "dc6a718a64f8c06db2027664a36cf5ff92b3f28c",
+      "headline": {
+        "en": "Async reverse routes can relay WebSocket upgrades",
+        "fr": "Les routes inverses asynchrones relaient les mises à niveau WebSocket",
+        "zh": "异步反向路由可中继 WebSocket 升级",
+        "ru": "Асинхронный обратный прокси поддерживает переход на WebSocket"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The async proxy handles bodyless WebSocket upgrades, checks the origin handshake and hands both connections to the relay after a valid switch. ComputeChallenge accepts a borrowed buffer and FindNameValuePointerUnique checks for a unique header.",
+        "fr": "Le proxy asynchrone traite les mises à niveau WebSocket sans corps, vérifie la négociation amont et passe les connexions au relais après une réponse valide. ComputeChallenge accepte un tampon emprunté et FindNameValuePointerUnique vérifie l’unicité d’un en-tête.",
+        "zh": "异步代理处理无请求体的 WebSocket 升级，验证源站握手并在切换成功后交给中继。ComputeChallenge 支持借用缓冲区，FindNameValuePointerUnique 检查标头唯一性。",
+        "ru": "Прокси обрабатывает переход на WebSocket без тела, проверяет рукопожатие источника и передаёт соединения ретранслятору. ComputeChallenge принимает заимствованный буфер, FindNameValuePointerUnique проверяет уникальность заголовка."
+      },
+      "impact": {
+        "en": "Delphi and FPC users of AddAsyncProxy can route WebSocket traffic over the async relay instead of rejecting upgrades. Verify upgrade authorization and close behavior on deployed routes.",
+        "fr": "Les utilisateurs Delphi et FPC d’AddAsyncProxy peuvent acheminer WebSocket via le relais asynchrone. Vérifier l’autorisation des mises à niveau et la fermeture sur les routes déployées.",
+        "zh": "Delphi 和 FPC 的 AddAsyncProxy 用户可经异步中继转发 WebSocket。应检查已部署路由的升级授权与关闭行为。",
+        "ru": "Пользователи AddAsyncProxy в Delphi и FPC могут передавать WebSocket через асинхронный ретранслятор. Проверьте авторизацию перехода и завершение на используемых маршрутах."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.unicode",
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "mormot.net.sock",
+        "mormot.net.ws.core",
+        "test.core.base",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServerSettings.AddAsyncProxy",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "THttpAsyncClientConnections.StartRequest",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "FindNameValuePointerUnique",
+          "change": "added"
+        },
+        {
+          "symbol": "ComputeChallenge",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "08ca82fcf1aef7ebe1e6c42c873d7788e413a55a",
+      "headline": {
+        "en": "Early origin replies can stop a streaming upload",
+        "fr": "Une réponse amont anticipée peut arrêter l’envoi",
+        "zh": "源站提前响应可终止流式上传",
+        "ru": "Ранний ответ источника может остановить потоковую загрузку"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpAsyncClientConnection separates upload state from response parsing and can receive a final response before upload completion. It detaches the upload before reporting the response headers; the frontend closes after forwarding an early final reply.",
+        "fr": "THttpAsyncClientConnection sépare l’envoi de l’analyse de la réponse et peut recevoir la réponse finale avant la fin de l’envoi. Le flux est détaché avant le callback des en-têtes ; le frontal ferme ensuite la connexion.",
+        "zh": "THttpAsyncClientConnection 分离上传和响应解析状态，可在上传结束前收到最终响应。它先解除上传流再通知响应头，前端转发最终响应后关闭连接。",
+        "ru": "THttpAsyncClientConnection разделяет загрузку и разбор ответа и может получить итоговый ответ до конца загрузки. Поток отсоединяется до сообщения о заголовках; после пересылки ответа входное соединение закрывается."
+      },
+      "impact": {
+        "en": "Delphi and FPC proxies can deliver an origin rejection without waiting for the entire request body. Client callbacks cannot assume hcsAfterSendHeaders occurs before a final response on this path.",
+        "fr": "Les proxys Delphi et FPC peuvent relayer un refus amont sans attendre tout le corps. Le callback hcsAfterSendHeaders n’est pas garanti avant la réponse finale sur ce chemin.",
+        "zh": "Delphi 和 FPC 代理不必等待完整请求体即可转发源站拒绝。在此路径上，客户端不能假定最终响应前会触发 hcsAfterSendHeaders。",
+        "ru": "Прокси Delphi и FPC могут вернуть отказ источника до получения всего тела. На этом пути нельзя рассчитывать на hcsAfterSendHeaders перед итоговым ответом."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncClientConnections.StartRequest",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "b30e6643bd3184fee5b1aaeab7d8fff582082c30",
+      "headline": {
+        "en": "Eligible proxy uploads stream from frontend to origin",
+        "fr": "Les envois compatibles transitent du frontal à l’origine en flux",
+        "zh": "符合条件的代理上传可流式转发至源站",
+        "ru": "Подходящие запросы идут через прокси потоком"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The early route selects a borrowed body sink with SetAsyncRequestStream. TAsyncPipeStream links the frontend parser to the upstream writer and uses reference-counted completion on both ends.",
+        "fr": "La route anticipée sélectionne un flux emprunté via SetAsyncRequestStream. TAsyncPipeStream relie le parseur frontal à l’écriture amont et libère les références à la fin de chaque côté.",
+        "zh": "提前路由使用 SetAsyncRequestStream 选择借用的请求体接收流。TAsyncPipeStream 连接前端解析与上游写入，并在两端结束时释放引用。",
+        "ru": "Ранний маршрут выбирает заимствованный поток через SetAsyncRequestStream. TAsyncPipeStream связывает входной парсер с записью к источнику и освобождает ссылки при завершении обеих сторон."
+      },
+      "impact": {
+        "en": "Delphi and FPC proxies can forward eligible fixed-length or chunked requests without collecting the entire body. Body-dependent hooks can still require buffering.",
+        "fr": "Les proxys Delphi et FPC peuvent transmettre les requêtes de taille fixe ou segmentées compatibles sans collecter tout le corps. Les hooks qui le lisent peuvent imposer un tampon.",
+        "zh": "Delphi 和 FPC 代理不必收集完整请求体即可转发合格的定长或分块请求。依赖请求体的钩子仍可能需要缓冲。",
+        "ru": "Прокси Delphi и FPC передают подходящие запросы фиксированной длины или порциями без накопления всего тела. Обработчики тела могут требовать буферизации."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TAsyncPipeStream.SetReader",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncPipeStream.WriterDone",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncServerConnection.SetAsyncRequestStream",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyServerSettings.AddAsyncProxy",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "eaa1757d8d72e13b320a4c778c3a1fedc76ae303",
+      "headline": {
+        "en": "Proxy responses stream through a reference-counted pipe",
+        "fr": "Les réponses du proxy transitent dans un flux à références comptées",
+        "zh": "代理响应经引用计数管道传输",
+        "ru": "Ответы прокси идут через канал с подсчётом ссылок"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "AsyncResponseStream starts a delayed response with a completion callback. TAsyncPipeStream adds Retain, Release and ReaderDone so the proxy can share a body stream between endpoints with separate lifetimes.",
+        "fr": "AsyncResponseStream lance une réponse différée avec notification de fin. TAsyncPipeStream ajoute Retain, Release et ReaderDone pour partager le flux entre deux connexions aux durées de vie distinctes.",
+        "zh": "AsyncResponseStream 启动带完成回调的延迟响应。TAsyncPipeStream 新增 Retain、Release 和 ReaderDone，使生命周期不同的两端可共享响应流。",
+        "ru": "AsyncResponseStream запускает отложенный ответ с уведомлением о завершении. TAsyncPipeStream добавляет Retain, Release и ReaderDone для совместного владения потоком с разным временем жизни сторон."
+      },
+      "impact": {
+        "en": "Delphi and FPC handlers can stream delayed output; using hosOwned transfers ownership even if no matching request remains. Do not mix Free with reference counting on the same pipe.",
+        "fr": "Les handlers Delphi et FPC peuvent envoyer une réponse différée en flux. hosOwned transfère la propriété même si la requête n’existe plus. Ne pas mélanger Free et comptage de références.",
+        "zh": "Delphi 和 FPC 处理器可流式发送延迟响应。即使没有匹配请求，hosOwned 也会转移所有权。同一管道不要混用 Free 和引用计数。",
+        "ru": "Обработчики Delphi и FPC могут выдавать отложенный ответ потоком. hosOwned передаёт владение даже без подходящего запроса. Не сочетайте Free и подсчёт ссылок для одного канала."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncServer.AsyncResponseStream",
+          "change": "added"
+        },
+        {
+          "symbol": "TOnHttpStreamDone",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncPipeStream.Retain",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncPipeStream.Release",
+          "change": "added"
+        },
+        {
+          "symbol": "TAsyncPipeStream.ReaderDone",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "d34cb39cb0d0d202293054352ed124f777fa7f41",
+      "headline": {
+        "en": "Async HTTP clients accept non-blocking request streams",
+        "fr": "Le client HTTP asynchrone accepte des flux d’envoi non bloquants",
+        "zh": "异步 HTTP 客户端支持非阻塞请求流",
+        "ru": "Асинхронный HTTP-клиент принимает неблокирующие потоки запроса"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpAsyncClientConnections.StartRequest takes aBodyStream, aBodyLength and aBodyOptions. A length of minus one selects chunked encoding; the producer must signal ResumeConnection when ready.",
+        "fr": "THttpAsyncClientConnections.StartRequest accepte aBodyStream, aBodyLength et aBodyOptions. Une longueur de moins un sélectionne l’encodage segmenté ; le producteur doit signaler ResumeConnection.",
+        "zh": "THttpAsyncClientConnections.StartRequest 接受 aBodyStream、aBodyLength 与 aBodyOptions。长度为负一选择分块编码，生产者就绪时需通知 ResumeConnection。",
+        "ru": "THttpAsyncClientConnections.StartRequest принимает aBodyStream, aBodyLength и aBodyOptions. Длина минус один выбирает порционную передачу; производитель вызывает ResumeConnection при готовности."
+      },
+      "impact": {
+        "en": "Delphi and FPC clients can produce uploads incrementally without providing a complete string. hosOwned transfers ownership only when StartRequest returns nrOk.",
+        "fr": "Les clients Delphi et FPC peuvent produire un envoi progressivement. hosOwned ne transfère la propriété que si StartRequest renvoie nrOk.",
+        "zh": "Delphi 和 FPC 客户端可逐步生成上传数据，无需整段字符串。仅当 StartRequest 返回 nrOk 时 hosOwned 转移所有权。",
+        "ru": "Клиенты Delphi и FPC могут формировать загрузку постепенно. hosOwned передаёт владение только при результате nrOk от StartRequest."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncClientConnections.StartRequest",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "2111d57ead2620efe9ab17a4e83acae5c5b8f980",
+      "headline": {
+        "en": "Non-blocking HTTP responses can have unknown length",
+        "fr": "Les réponses HTTP non bloquantes peuvent être de taille inconnue",
+        "zh": "非阻塞 HTTP 响应可不预先知道长度",
+        "ru": "Неблокирующие HTTP-ответы могут иметь неизвестную длину"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "SetOutStream with hosNonBlocking accepts unknown-length output for THttpAsyncServer. TPipeStreamAbstract.Finish drains pending bytes then yields STREAM_READ_EOF, distinct from a zero-length wait or a failed read; HTTP/1.1 uses chunked framing.",
+        "fr": "SetOutStream avec hosNonBlocking accepte les sorties de taille inconnue sur THttpAsyncServer. TPipeStreamAbstract.Finish laisse lire les octets restants puis renvoie STREAM_READ_EOF, distinct de l’attente ou d’un échec ; HTTP/1.1 utilise l’encodage segmenté.",
+        "zh": "THttpAsyncServer 的 SetOutStream 配合 hosNonBlocking 支持未知长度。TPipeStreamAbstract.Finish 让缓冲数据排空后返回 STREAM_READ_EOF，区别于零值等待和失败；HTTP/1.1 采用分块帧。",
+        "ru": "SetOutStream с hosNonBlocking допускает неизвестную длину в THttpAsyncServer. TPipeStreamAbstract.Finish даёт прочитать остаток и возвращает STREAM_READ_EOF, отличный от ожидания или ошибки. HTTP/1.1 использует порционную передачу."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can stream generated output without precomputing its length. Custom streams must signal clean completion explicitly; a zero read still means wait.",
+        "fr": "Les services Delphi et FPC peuvent transmettre un résultat sans en calculer la taille d’avance. Un flux personnalisé doit signaler explicitement la fin normale ; zéro signifie toujours attendre.",
+        "zh": "Delphi 和 FPC 服务可在未预先计算长度时发送生成的内容。自定义流须明确报告正常结束，零值仍表示等待。",
+        "ru": "Сервисы Delphi и FPC могут отправлять данные без предварительного вычисления длины. Пользовательский поток должен явно сообщить о завершении; ноль по-прежнему означает ожидание."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.base",
+        "mormot.core.threads",
+        "mormot.net.http",
+        "mormot.net.server",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TPipeStreamAbstract.Finish",
+          "change": "added"
+        },
+        {
+          "symbol": "STREAM_READ_EOF",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpServerRequestAbstract.SetOutStream",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "THttpRequestContext.ContentFromStream",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "3c648f2a3778617d607420ce8a0aab434e89b0df",
+      "headline": {
+        "en": "The proxy replaces its separate HTTP exchange with stream hooks",
+        "fr": "Le proxy remplace son échange HTTP dédié par des flux",
+        "zh": "代理用流接口替换独立 HTTP 交换",
+        "ru": "Прокси заменяет отдельный HTTP-обмен потоками"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpAsyncConnection adds SetInStream and exposes Http for both endpoint types. The parser can pause on sink backpressure. THttpAsyncExchange, ProcessReadBodySpan, StreamFixedLength and the earlier ConnectionAffinity implementation are removed in this revision.",
+        "fr": "THttpAsyncConnection ajoute SetInStream et expose Http pour les deux types de connexion. Le parseur peut attendre si le flux de réception est saturé. Cette révision retire THttpAsyncExchange, ProcessReadBodySpan, StreamFixedLength et l’ancienne implémentation de ConnectionAffinity.",
+        "zh": "THttpAsyncConnection 新增 SetInStream，并为两类端点公开 Http。接收流背压时解析器可暂停。此修订移除 THttpAsyncExchange、ProcessReadBodySpan、StreamFixedLength 与旧 ConnectionAffinity 实现。",
+        "ru": "THttpAsyncConnection добавляет SetInStream и открывает Http для обеих сторон. Парсер может ждать при заполнении приёмника. В этой ревизии удалены THttpAsyncExchange, ProcessReadBodySpan, StreamFixedLength и прежняя реализация ConnectionAffinity."
+      },
+      "impact": {
+        "en": "Custom Delphi and FPC proxy code using the removed APIs needs adaptation. WAPT reverse routes are temporarily rejected here; later commits in this edition restore WAPT support and ConnectionAffinity on the new path.",
+        "fr": "Le code proxy Delphi et FPC utilisant les API retirées doit être adapté. Cette révision refuse temporairement les routes inverses WAPT ; des commits suivants rétablissent WAPT et ConnectionAffinity sur le nouveau chemin.",
+        "zh": "使用已移除 API 的 Delphi 和 FPC 自定义代理需适配。本修订暂时拒绝 WAPT 反向路由，本期后续提交在新路径恢复 WAPT 和 ConnectionAffinity。",
+        "ru": "Пользовательские прокси Delphi и FPC с удалёнными API нужно адаптировать. Эта ревизия временно запрещает обратные маршруты WAPT; следующие коммиты возвращают WAPT и ConnectionAffinity на новом пути."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.app.agl",
+        "mormot.core.log",
+        "mormot.net.async",
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncConnection.SetInStream",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncConnection.Http",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpAsyncExchange",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpRequestContext.ProcessReadBodySpan",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpBodyReadResult",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.StreamFixedLength",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.ConnectionAffinity",
+          "change": "removed"
+        }
+      ],
+      "action_detail": {
+        "en": "Search for THttpAsyncExchange, ProcessReadBodySpan and StreamFixedLength; move custom body transfer to SetInStream and check configuration on the edition head.",
+        "fr": "Rechercher THttpAsyncExchange, ProcessReadBodySpan et StreamFixedLength ; porter la réception personnalisée sur SetInStream et vérifier la configuration en fin d’édition.",
+        "zh": "搜索 THttpAsyncExchange、ProcessReadBodySpan 和 StreamFixedLength，将自定义请求体接收迁移到 SetInStream，并在本期末尾修订检查配置。",
+        "ru": "Найдите THttpAsyncExchange, ProcessReadBodySpan и StreamFixedLength; перенесите пользовательский приём тела на SetInStream и проверьте настройки на последней ревизии выпуска."
+      }
+    },
+    {
+      "sha": "7287e05834307fbc0d6816fa7d054302d92f29e1",
+      "headline": {
+        "en": "A second SQLite BEGIN no longer rolls back pending writes",
+        "fr": "Un second BEGIN SQLite ne supprime plus les écritures en attente",
+        "zh": "重复开启 SQLite 事务不再回滚待提交写入",
+        "ru": "Повторный BEGIN SQLite больше не откатывает записи"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSqlDBSQLite3Connection.StartTransaction checks the underlying database transaction under lock and raises ESqlDBException before TransactionBegin if it is already active.",
+        "fr": "TSqlDBSQLite3Connection.StartTransaction vérifie la transaction SQLite sous verrou et lève ESqlDBException avant TransactionBegin si elle est active.",
+        "zh": "TSqlDBSQLite3Connection.StartTransaction 在锁内检查底层事务，若已活动则在 TransactionBegin 前抛出 ESqlDBException。",
+        "ru": "TSqlDBSQLite3Connection.StartTransaction проверяет транзакцию базы под замком и при активной транзакции вызывает ESqlDBException до TransactionBegin."
+      },
+      "impact": {
+        "en": "Delphi and FPC code sharing a SQLite database across connection wrappers gets an exception on an overlapping begin without discarding the first transaction’s pending changes.",
+        "fr": "Le code Delphi et FPC partageant une base SQLite entre connexions reçoit une exception en cas de chevauchement sans perdre les écritures de la première transaction.",
+        "zh": "通过多个连接包装共享 SQLite 的 Delphi 和 FPC 代码会在重复开启时收到异常，而不会丢弃首个事务的待提交修改。",
+        "ru": "Код Delphi и FPC с общей базой SQLite получает исключение при перекрывающемся начале, не теряя изменения первой транзакции."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.sqlite3",
+        "test.orm.extdb"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBSQLite3Connection.StartTransaction",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "d8f56d170b98d922cae92c40dbd18da90e4b80cf",
+      "headline": {
+        "en": "MongoDB cursors continue past the first batch",
+        "fr": "Les curseurs MongoDB poursuivent au-delà du premier lot",
+        "zh": "MongoDB 游标不再停在第一批",
+        "ru": "Курсоры MongoDB продолжают чтение после первой порции"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TMongoReplyCursor.ExtractBatch recognizes lowercase id in a cursor reply and preserves the identifier needed by getMore.",
+        "fr": "TMongoReplyCursor.ExtractBatch reconnaît id en minuscules et conserve l’identifiant nécessaire à getMore.",
+        "zh": "TMongoReplyCursor.ExtractBatch 能识别小写 id，并保留 getMore 所需的游标标识。",
+        "ru": "TMongoReplyCursor.ExtractBatch распознаёт строчное id и сохраняет идентификатор для getMore."
+      },
+      "impact": {
+        "en": "Delphi and FPC applications can retrieve additional batches instead of silently consuming an incomplete query result.",
+        "fr": "Les applications Delphi et FPC peuvent lire les lots suivants au lieu d’exploiter silencieusement un résultat incomplet.",
+        "zh": "Delphi 和 FPC 应用可读取后续批次，而不再无提示地取得不完整结果。",
+        "ru": "Приложения Delphi и FPC получают следующие порции вместо незаметно усечённого результата."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.nosql.mongodb",
+        "test.core.data"
+      ]
+    },
+    {
+      "sha": "077c4f8cd645ebeb3545cb25eb8660659a8d403c",
+      "headline": {
+        "en": "External ORM batch deletes retain the correct ID set",
+        "fr": "Les suppressions ORM externes par lots conservent les bons ID",
+        "zh": "外部 ORM 批量删除保留正确的 ID 集合",
+        "ru": "Пакетное удаление внешнего ORM сохраняет нужные ID"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TRestStorageExternal.InternalBatchStop recalculates each block’s end, splits deletes only above the limit, and calls AfterDeleteForceCoherency with IDs from the current block.",
+        "fr": "TRestStorageExternal.InternalBatchStop recalcule la fin de chaque bloc, découpe seulement au-delà de la limite et appelle AfterDeleteForceCoherency avec les ID du bloc courant.",
+        "zh": "TRestStorageExternal.InternalBatchStop 重算每批末尾，仅在超过上限时拆分，并将当前批次的 ID 传给 AfterDeleteForceCoherency。",
+        "ru": "TRestStorageExternal.InternalBatchStop заново определяет конец блока, делит удаления лишь выше лимита и передаёт AfterDeleteForceCoherency ID текущего блока."
+      },
+      "impact": {
+        "en": "Delphi and FPC services using external tables should see consistent deletion and coherency handling across a batch split, including at the configured backend limit.",
+        "fr": "Les services Delphi et FPC utilisant des tables externes retrouvent un traitement cohérent des suppressions au découpage d’un lot, y compris à la limite du moteur.",
+        "zh": "使用外部表的 Delphi 和 FPC 服务在批次拆分和达到后端上限时，删除及一致性处理可保持同步。",
+        "ru": "Для сервисов Delphi и FPC с внешними таблицами удаление и поддержание согласованности совпадают при разбиении, в том числе на границе лимита."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.sql",
+        "test.orm.extdb"
+      ]
+    },
+    {
+      "sha": "f9f9fc613b0fa37fc16166d0a6a0d9f5180b223f",
+      "headline": {
+        "en": "SQLite rollback clears cached ORM rows",
+        "fr": "Le rollback SQLite purge les lignes ORM en cache",
+        "zh": "SQLite 回滚清除 ORM 行缓存",
+        "ru": "Откат SQLite очищает кэш строк ORM"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TRestOrmServerDB.RollBack flushes the ORM cache after a successful database rollback without discarding configured cache policies.",
+        "fr": "TRestOrmServerDB.RollBack purge le cache ORM après un rollback réussi sans supprimer ses réglages.",
+        "zh": "TRestOrmServerDB.RollBack 在数据库回滚成功后清除 ORM 缓存，保留缓存配置。",
+        "ru": "TRestOrmServerDB.RollBack очищает кэш ORM после успешного отката, сохраняя настройки кэширования."
+      },
+      "impact": {
+        "en": "On Delphi and FPC SQLite ORM backends, later Retrieve calls no longer reuse cached rows containing rolled-back inserts or updates.",
+        "fr": "Sur les serveurs ORM SQLite Delphi et FPC, les appels Retrieve suivants ne réutilisent plus les lignes en cache résultant d’insertions ou de mises à jour annulées.",
+        "zh": "Delphi 和 FPC SQLite ORM 后端后续 Retrieve 不再复用含已回滚插入或更新的缓存行。",
+        "ru": "В ORM SQLite для Delphi и FPC следующие вызовы Retrieve не используют кэш строк с отменёнными вставками или обновлениями."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.sqlite3",
+        "test.orm.sqlite3"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TRestOrmServerDB.RollBack",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "9d23c581e93735a1d2176c13b7ae47ab8ee22eef",
+      "headline": {
+        "en": "Compacting 256 or more byte strings preserves the result",
+        "fr": "La compaction à partir de 256 chaînes conserve le résultat",
+        "zh": "压缩至少 256 个字节串时保留结果",
+        "ru": "Уплотнение 256 и более строк сохраняет результат"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TRawByteStringGroup.Compact shrinks Values to one element instead of clearing it when Count exceeds 255, retaining the concatenated string.",
+        "fr": "TRawByteStringGroup.Compact réduit Values à un élément au lieu de le vider lorsque Count dépasse 255, ce qui conserve la chaîne concaténée.",
+        "zh": "Count 大于 255 时，TRawByteStringGroup.Compact 将 Values 缩减为一项而不是清空，以保留拼接结果。",
+        "ru": "При Count больше 255 TRawByteStringGroup.Compact сокращает Values до одного элемента вместо очистки и сохраняет объединённую строку."
+      },
+      "impact": {
+        "en": "Delphi and FPC callers keep the collected byte string after compacting a large group, without an API migration.",
+        "fr": "Les appelants Delphi et FPC récupèrent la chaîne agrégée après compaction d’un grand groupe, sans migration d’API.",
+        "zh": "Delphi 和 FPC 调用方在压缩大组后保留汇总字节串，无需迁移 API。",
+        "ru": "Код Delphi и FPC сохраняет собранную строку при уплотнении большой группы; миграция API не нужна."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.buffers",
+        "test.core.base"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TRawByteStringGroup.Compact",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "d0b783a54a938c37a91effa7274c7f80f6064318",
+      "headline": {
+        "en": "JSON bytes in RawBlob keep their binary content type",
+        "fr": "Un RawBlob contenant du JSON conserve son type binaire",
+        "zh": "包含 JSON 的 RawBlob 保留二进制内容类型",
+        "ru": "JSON внутри RawBlob сохраняет бинарный тип содержимого"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TRestHttpClientGeneric.InternalUri no longer lets JSON sniffing override an explicit BINARY_CONTENT_TYPE. Detection of other recognized formats still applies.",
+        "fr": "TRestHttpClientGeneric.InternalUri ne remplace plus un BINARY_CONTENT_TYPE explicite quand les octets ressemblent à du JSON. Les autres formats reconnus restent détectés.",
+        "zh": "TRestHttpClientGeneric.InternalUri 不再因检测到 JSON 而覆盖显式 BINARY_CONTENT_TYPE。其他可识别格式仍会检测。",
+        "ru": "TRestHttpClientGeneric.InternalUri больше не заменяет явный BINARY_CONTENT_TYPE, обнаружив JSON. Определение других известных форматов сохраняется."
+      },
+      "impact": {
+        "en": "Delphi and FPC REST clients can send a JSON file as a binary RawBlob without the server being told it is a JSON argument body.",
+        "fr": "Les clients REST Delphi et FPC peuvent envoyer un fichier JSON comme RawBlob binaire sans l’annoncer comme des arguments JSON.",
+        "zh": "Delphi 和 FPC REST 客户端可将 JSON 文件作为二进制 RawBlob 发送，而非标为 JSON 参数体。",
+        "ru": "REST-клиенты Delphi и FPC могут передавать JSON-файл как двоичный RawBlob, не объявляя его телом с аргументами JSON."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.rest.http.client",
+        "test.orm.network"
+      ]
+    },
+    {
+      "sha": "3e0f8a14980ab045acb8fcc8bbdaa14824d089f7",
+      "headline": {
+        "en": "IBX rollback checks the actual Firebird transaction",
+        "fr": "Le rollback IBX vérifie la transaction Firebird réelle",
+        "zh": "IBX 回滚检查实际 Firebird 事务",
+        "ru": "Откат IBX проверяет реальную транзакцию Firebird"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSqlDBIbxConnection.Rollback checks fTransaction.InTransaction after inherited Rollback rather than relying on the wrapper’s already updated state.",
+        "fr": "TSqlDBIbxConnection.Rollback consulte fTransaction.InTransaction après inherited Rollback au lieu de se fier à l’état déjà modifié du wrapper.",
+        "zh": "TSqlDBIbxConnection.Rollback 在 inherited Rollback 后检查 fTransaction.InTransaction，不依赖已更新的包装层状态。",
+        "ru": "TSqlDBIbxConnection.Rollback после inherited Rollback проверяет fTransaction.InTransaction, а не уже обновлённое состояние обёртки."
+      },
+      "impact": {
+        "en": "Delphi and FPC services using IBX no longer skip the Firebird rollback because only the wrapper says the transaction has ended.",
+        "fr": "Les services Delphi et FPC utilisant IBX n’omettent plus le rollback Firebird quand seul le wrapper indique une transaction terminée.",
+        "zh": "使用 IBX 的 Delphi 和 FPC 服务不再因只有包装层显示事务结束而跳过 Firebird 回滚。",
+        "ru": "Сервисы Delphi и FPC на IBX больше не пропускают откат Firebird, когда завершение отметила лишь обёртка."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.ibx",
+        "test.orm.extdb"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBIbxConnection.Rollback",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "77f6d753457cd89e49320a21ab21c6f0445f1285",
+      "headline": {
+        "en": "SQLite separates batch inserts with different column lists",
+        "fr": "SQLite sépare les insertions par lots dont les colonnes diffèrent",
+        "zh": "SQLite 拆分列列表不同的批量插入",
+        "ru": "SQLite разделяет пакетные вставки с разным набором полей"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TRestOrmServerDB.InternalBatchDirectOne flushes and restarts a direct batch when the field bitset changes, so rows with different columns do not share one multi-row INSERT.",
+        "fr": "TRestOrmServerDB.InternalBatchDirectOne clôt puis relance le lot direct quand le masque de champs change, afin que des colonnes différentes ne partagent pas le même INSERT multiple.",
+        "zh": "字段位集改变时，TRestOrmServerDB.InternalBatchDirectOne 刷新并重启直接批次，不让列列表不同的行共用一条多行 INSERT。",
+        "ru": "TRestOrmServerDB.InternalBatchDirectOne сбрасывает и начинает прямой пакет заново при смене набора полей, не смешивая разные столбцы в одном многострочном INSERT."
+      },
+      "impact": {
+        "en": "Delphi and FPC SQLite ORM services can mix rows that supply different fields. Take the later ID-watermark fix in this edition as well before deploying.",
+        "fr": "Les services ORM SQLite Delphi et FPC peuvent mélanger des lignes de champs différents. Intégrer aussi le correctif suivant sur le maximum des ID avant déploiement.",
+        "zh": "Delphi 和 FPC SQLite ORM 服务可在批次中混合不同字段的行。部署前同时纳入本期后续的 ID 高水位修复。",
+        "ru": "Сервисы ORM SQLite для Delphi и FPC могут объединять строки с разным набором полей. Перед развёртыванием возьмите и последующее исправление максимума ID."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.sqlite3",
+        "test.orm.sqlite3"
+      ]
+    }
+  ]
+}
