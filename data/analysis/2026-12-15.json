@@ -1,0 +1,903 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-15",
+  "edition_title": {
+    "en": "WebSocket callbacks recover and async proxies handle disconnects",
+    "fr": "WebSocket : reprise des callbacks et gestion des ruptures côté proxy",
+    "zh": "WebSocket 回调可恢复，异步代理改进断连处理",
+    "ru": "WebSocket восстанавливает обратные вызовы, прокси обрабатывает разрывы"
+  },
+  "intro": {
+    "en": "REST WebSocket clients reconnect by default and can recover SOA callbacks within the same secured, authenticated session. Native reverse proxies preserve encoded bodies and clean up write subscriptions on disconnect. OpenSSL-backed services gain startup policy controls, including version checks for static builds.",
+    "fr": "Les clients WebSocket REST se reconnectent par défaut et peuvent retrouver les callbacks SOA dans la même session sécurisée et authentifiée. Les proxys natifs préservent les corps encodés et nettoient les abonnements d’écriture après rupture. Les services OpenSSL disposent de nouveaux réglages d’initialisation, dont des contrôles de version pour les builds statiques.",
+    "zh": "REST WebSocket 客户端默认重连，可在同一安全且已认证的会话内恢复 SOA 回调。原生反向代理保留编码体并在断开时清理写入订阅。使用 OpenSSL 的服务新增启动策略控制，包括静态构建的版本检查。",
+    "ru": "REST-клиенты WebSocket переподключаются по умолчанию и могут восстанавливать обратные вызовы SOA в той же защищённой аутентифицированной сессии. Нативные обратные прокси сохраняют закодированные тела и очищают подписки на запись после разрыва. Сервисы OpenSSL получили параметры запуска, в том числе проверку версий для статических сборок."
+  },
+  "tldr": {
+    "en": [
+      "Native reverse proxies stop spinning on terminal write events on non-IOCP paths.",
+      "REST WebSocket clients can recover SOA subscriptions in the same secured session; missed notifications are not replayed.",
+      "WebSocket heartbeat deadlines now apply even during normal application traffic.",
+      "The native reverse proxy forwards encoded upload bytes and preserves origin range headers.",
+      "Static OpenSSL initialization now enforces the configured minimum and optional strict version policy."
+    ],
+    "fr": [
+      "Hors IOCP, le proxy natif ne boucle plus sur les événements d’écriture terminaux.",
+      "Les clients REST WebSocket peuvent rétablir les abonnements SOA dans la même session sécurisée, sans rejouer les notifications manquées.",
+      "Les échéances de heartbeat WebSocket s’appliquent même en présence de trafic applicatif.",
+      "Le proxy inverse natif relaie les octets encodés et conserve les en-têtes de plage du serveur d’origine.",
+      "L’initialisation OpenSSL statique applique le minimum configuré et, si activée, la politique stricte de version."
+    ],
+    "zh": [
+      "非 IOCP 路径上的原生反向代理不再因终止写入事件而空转。",
+      "REST WebSocket 客户端可在同一安全会话中恢复 SOA 订阅，但不会重放错过的通知。",
+      "即使存在正常应用流量，WebSocket 心跳超时也仍然生效。",
+      "原生反向代理原样转发编码上传字节，并保留源站范围标头。",
+      "静态 OpenSSL 初始化现在执行配置的最低版本要求及可选的严格版本策略。"
+    ],
+    "ru": [
+      "Вне IOCP нативный прокси больше не зацикливается на конечных событиях записи.",
+      "REST-клиенты WebSocket могут восстановить подписки SOA в той же защищённой сессии; пропущенные уведомления не воспроизводятся.",
+      "Срок ожидания heartbeat WebSocket действует даже при обычном прикладном трафике.",
+      "Нативный обратный прокси пересылает закодированные байты загрузки и сохраняет заголовки диапазонов источника.",
+      "Инициализация статического OpenSSL применяет заданную минимальную версию и, по выбору, строгую политику версий."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Use the edition head, 2.4.18770, as a staging candidate rather than stopping at the first reconnect commits. The raw payload lists no later superseding revision. Prioritize Linux async proxies that see hung uploads. For SOA, test updated client and server together, including callback re-registration and reader-thread timing. Confirm your loaded OpenSSL build and startup options before deployment.",
+    "fr": "Prenez la tête de l’édition, 2.4.18770, comme candidat de préproduction plutôt que de vous arrêter aux premiers commits de reconnexion. La collecte ne signale aucun successeur. Priorisez les proxys asynchrones Linux dont les téléversements se bloquent. Pour SOA, testez client et serveur mis à jour ensemble, la réinscription des callbacks et les délais du thread de lecture. Confirmez la version OpenSSL chargée et ses options de démarrage.",
+    "zh": "建议以该版末尾的 2.4.18770 作为预发布验证候选，不要停在最初的重连提交。原始数据未列出后续替代版本。优先验证遇到上传挂起的 Linux 异步代理。SOA 应同时更新客户端和服务端，验证回调重新注册及读取线程的时序。部署前确认加载的 OpenSSL 版本及启动选项。",
+    "ru": "Используйте 2.4.18770, последнюю сборку выпуска, для проверки перед развёртыванием, не останавливаясь на первых коммитах переподключения. В исходных данных нет более поздней замены. В первую очередь проверьте асинхронные прокси Linux с зависшими загрузками. Для SOA проверьте обновлённые клиент и сервер вместе, повторную регистрацию обратных вызовов и работу потока чтения. Уточните версию OpenSSL и параметры запуска."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "WebSocket liveness and SOA recovery",
+        "fr": "Disponibilité WebSocket et reprise SOA",
+        "zh": "WebSocket 活性检测与 SOA 恢复",
+        "ru": "Контроль WebSocket и восстановление SOA"
+      },
+      "summary": {
+        "en": "Heartbeat checks detect silent peers. REST reconnection then progresses from opt-in to a default, with callback retention requested at the REST layer and limited to the same secured session.",
+        "fr": "Le heartbeat détecte les pairs silencieux. La reconnexion REST, d’abord facultative, devient le défaut ; la conservation des callbacks est demandée dans REST et limitée à la même session sécurisée.",
+        "zh": "心跳检查识别无应答对端。REST 重连从手动开启变为默认行为；回调保留通过 REST 层请求，仅限同一安全会话。",
+        "ru": "Heartbeat находит неотвечающих партнёров. Переподключение REST становится настройкой по умолчанию; сохранение обратных вызовов запрашивается на уровне REST и ограничено той же защищённой сессией."
+      },
+      "shas": [
+        "a678f24fbffbf3ab133e4cb089276d22973833c1",
+        "08f937cd9e0b1fcd0fe4b6c595092202f94134cf",
+        "b8347e3abc48bdc755a8f6a64c86e7110c995489",
+        "4bc526001646f85c160c9e8155aea9e93ffce6e5",
+        "db807704ab7df44ede4eefdc2f636bd6aa22b4b9",
+        "bc7ee7cdfb049f7a72858faacfe749cb41928953"
+      ]
+    },
+    {
+      "title": {
+        "en": "Native reverse proxy forwarding",
+        "fr": "Relais du proxy inverse natif",
+        "zh": "原生反向代理转发",
+        "ru": "Пересылка нативным обратным прокси"
+      },
+      "summary": {
+        "en": "The proxy stops spinning on disconnect, preserves origin payloads and range headers, and enables direct writes on more targets.",
+        "fr": "Le proxy ne boucle plus après rupture, préserve le contenu et les en-têtes de plage de l’origine et active l’écriture directe sur davantage de cibles.",
+        "zh": "代理在断开后不再空转，保留源站内容和范围标头，并在更多目标上启用直接写入。",
+        "ru": "Прокси не зацикливается после разрыва, сохраняет данные и заголовки диапазонов источника и включает прямую запись на большем числе платформ."
+      },
+      "shas": [
+        "c5dfa2741dd8bc73686a4219efcffcba33034029",
+        "8da3e8acec04b1ee8f65c987457afbbed198497e",
+        "6e946b52912eee52b91dbb7f622dd73eb241111c",
+        "900333857d4256dc279ca01359536da4ef12964a"
+      ]
+    },
+    {
+      "title": {
+        "en": "OpenSSL policy and allocation",
+        "fr": "Politique et allocation OpenSSL",
+        "zh": "OpenSSL 策略与内存分配",
+        "ru": "Политика и выделение памяти OpenSSL"
+      },
+      "summary": {
+        "en": "Startup options now control version policy and allocation. WAPT selects Pascal allocation by default; FPC x86-64 gains controls for allocator shutdown diagnostics.",
+        "fr": "Les options de démarrage contrôlent la politique de version et l’allocation. WAPT choisit l’allocateur Pascal par défaut ; FPC x86-64 permet de régler les diagnostics d’arrêt de l’allocateur.",
+        "zh": "启动选项现可控制版本策略和内存分配。WAPT 默认选择 Pascal 分配器；FPC x86-64 可配置分配器退出诊断。",
+        "ru": "Параметры запуска управляют политикой версий и аллокатором. WAPT по умолчанию выбирает аллокатор Pascal; FPC x86-64 позволяет настраивать диагностику при завершении."
+      },
+      "shas": [
+        "8d774961baf6ef1f55b52da00e80b50b2acc1a33",
+        "d0a7e9d241e79c7705b520f0cb21f832acf3e627",
+        "c1d43e4c28279c290ff795ffc3393b5e2c767ad6",
+        "4c9de3d943dd97afabab5a9c5715d1f44dc3096a"
+      ]
+    }
+  ],
+  "notes": {
+    "en": "This is a source review; Delphi and FPC runtime tests were not run for this edition.",
+    "fr": "Cette édition repose sur la lecture du code ; aucun test d’exécution Delphi ou FPC n’a été lancé.",
+    "zh": "本版基于源码审阅，未运行 Delphi 或 FPC 运行时测试。",
+    "ru": "Выпуск основан на чтении кода; тесты Delphi и FPC не запускались."
+  },
+  "entries": [
+    {
+      "sha": "900333857d4256dc279ca01359536da4ef12964a",
+      "category": "performance",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Async reverse proxies use direct writes on all targets",
+        "fr": "Les proxys asynchrones écrivent directement sur toutes les cibles",
+        "zh": "异步反向代理在所有目标平台上使用直接写入",
+        "ru": "Асинхронный прокси использует прямую запись на всех платформах"
+      },
+      "what_changed": {
+        "en": "THttpProxyServer.Start enables hsoWriteDirect on every target, not just IOCP builds, and removes hsoThreadSmooting from its default options.",
+        "fr": "THttpProxyServer.Start active hsoWriteDirect sur toutes les cibles, et non plus seulement avec IOCP, et retire hsoThreadSmooting de ses options par défaut.",
+        "zh": "THttpProxyServer.Start 在所有目标平台上启用 hsoWriteDirect，不再仅限 IOCP 构建，并从默认选项中移除 hsoThreadSmooting。",
+        "ru": "THttpProxyServer.Start включает hsoWriteDirect на всех платформах, а не только в сборках с IOCP, и убирает hsoThreadSmooting из настроек по умолчанию."
+      },
+      "impact": {
+        "en": "Delphi and FPC services using the async proxy get different socket-write and worker defaults without changing application code.",
+        "fr": "Les services Delphi et FPC utilisant le proxy asynchrone héritent de nouveaux réglages d’écriture et de gestion des threads, sans modification du code applicatif.",
+        "zh": "使用异步代理的 Delphi 和 FPC 服务无需修改应用代码，即会采用新的套接字写入和工作线程默认设置。",
+        "ru": "Сервисы Delphi и FPC с асинхронным прокси получают новые настройки записи в сокет и работы потоков без изменения кода приложения."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.net.proxy"
+      ],
+      "action_detail": {
+        "en": "Compare throughput and tail latency under your usual proxy traffic before rolling out.",
+        "fr": "Comparez le débit et les latences de fin de distribution sous la charge habituelle du proxy avant le déploiement.",
+        "zh": "部署前，使用日常代理流量对比吞吐量和尾部延迟。",
+        "ru": "Перед развёртыванием сравните пропускную способность и задержки высоких перцентилей под обычной нагрузкой прокси."
+      },
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServer.Start",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "6414fb6e8c88d64dd63797eed3d6ae29c247e10e",
+      "category": "fix",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Temporary HTTP JSON writers can grow their buffer again",
+        "fr": "Le tampon du rédacteur JSON HTTP temporaire peut de nouveau grandir",
+        "zh": "HTTP 临时 JSON 写入器重新支持缓冲区扩容",
+        "ru": "Буфер временного HTTP JSON-писателя снова может расти"
+      },
+      "what_changed": {
+        "en": "THttpServerRequest.TempJsonWriter no longer disables automatic resizing on its owned-stream TJsonWriter.",
+        "fr": "THttpServerRequest.TempJsonWriter ne désactive plus le redimensionnement automatique sur son TJsonWriter propriétaire du flux.",
+        "zh": "THttpServerRequest.TempJsonWriter 不再禁用其持有流的 TJsonWriter 的自动扩容。",
+        "ru": "THttpServerRequest.TempJsonWriter больше не отключает автоматическое увеличение буфера у TJsonWriter, владеющего потоком."
+      },
+      "impact": {
+        "en": "Delphi and FPC HTTP handlers using this helper can grow the writer buffer as needed for larger JSON responses.",
+        "fr": "Les gestionnaires HTTP Delphi et FPC utilisant cette méthode peuvent agrandir le tampon pour les réponses JSON volumineuses.",
+        "zh": "使用此辅助方法的 Delphi 和 FPC HTTP 处理程序可以按需扩容，以支持较大的 JSON 响应。",
+        "ru": "HTTP-обработчики Delphi и FPC, использующие этот метод, могут увеличивать буфер по мере роста JSON-ответа."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.server"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpServerRequest.TempJsonWriter",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "6e946b52912eee52b91dbb7f622dd73eb241111c",
+      "category": "tests",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "Proxy regression tests separate forwarded and local gzip handling",
+        "fr": "Les tests distinguent le gzip relayé du gzip traité localement",
+        "zh": "代理回归测试区分转发和本地 gzip 处理",
+        "ru": "Тесты прокси различают пересылку и локальную обработку gzip"
+      },
+      "what_changed": {
+        "en": "TNetworkProtocols.DoHttpAsyncProxy tests opaque encoded proxy bodies and decoding on a local route. OpenSSL initialization-state declarations are moved outside the dynamic-only guard.",
+        "fr": "TNetworkProtocols.DoHttpAsyncProxy vérifie le transfert opaque des corps encodés et le décodage sur une route locale. Les déclarations d’état d’initialisation OpenSSL sortent de la condition réservée au chargement dynamique.",
+        "zh": "TNetworkProtocols.DoHttpAsyncProxy 测试代理原样转发编码体以及本地路由解码。OpenSSL 初始化状态声明移出仅动态加载的条件编译范围。",
+        "ru": "TNetworkProtocols.DoHttpAsyncProxy проверяет пересылку закодированных тел без изменений и декодирование на локальном маршруте. Объявления состояния инициализации OpenSSL вынесены из ветки только для динамической загрузки."
+      },
+      "impact": {
+        "en": "The tests distinguish native proxy forwarding from normal HTTP decoding; the declaration move concerns static OpenSSL builds.",
+        "fr": "Les tests distinguent le relais du proxy natif du décodage HTTP normal ; le déplacement des déclarations concerne les builds OpenSSL statiques.",
+        "zh": "测试区分原生代理转发与正常 HTTP 解码；声明调整涉及静态 OpenSSL 构建。",
+        "ru": "Тесты отличают пересылку нативным прокси от обычного HTTP-декодирования; перенос объявлений касается статических сборок OpenSSL."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.sock",
+        "test.net.proto"
+      ]
+    },
+    {
+      "sha": "4c9de3d943dd97afabab5a9c5715d1f44dc3096a",
+      "category": "feature",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "WAPT defaults to Pascal allocation for OpenSSL",
+        "fr": "WAPT choisit par défaut l’allocateur Pascal pour OpenSSL",
+        "zh": "WAPT 默认让 OpenSSL 使用 Pascal 分配器",
+        "ru": "WAPT по умолчанию использует аллокатор Pascal для OpenSSL"
+      },
+      "what_changed": {
+        "en": "waptserver selects oioUsePascalMM before initialization unless --openssl-libc-mm is passed, and preserves that switch when installing a Windows service. OpenSslApplyInitOptions sets mmoNoReportMemoryLeaks when using the Pascal allocator.",
+        "fr": "waptserver sélectionne oioUsePascalMM avant l’initialisation sauf avec --openssl-libc-mm, option conservée lors de l’installation du service Windows. OpenSslApplyInitOptions active mmoNoReportMemoryLeaks avec l’allocateur Pascal.",
+        "zh": "除非传入 --openssl-libc-mm，否则 waptserver 会在初始化前选择 oioUsePascalMM；安装 Windows 服务时会保留该开关。使用 Pascal 分配器时，OpenSslApplyInitOptions 设置 mmoNoReportMemoryLeaks。",
+        "ru": "waptserver включает oioUsePascalMM до инициализации, если не указан --openssl-libc-mm, и сохраняет флаг при установке службы Windows. При выборе аллокатора Pascal OpenSslApplyInitOptions устанавливает mmoNoReportMemoryLeaks."
+      },
+      "impact": {
+        "en": "For FPC backends using fpcx64mm with oioUsePascalMM, shutdown memory-leak reporting is suppressed. The WAPT default does not change SChannel allocation.",
+        "fr": "Pour les backends FPC utilisant fpcx64mm avec oioUsePascalMM, le signalement des fuites mémoire à l’arrêt est désactivé. Le nouveau défaut de WAPT ne change pas les allocations SChannel.",
+        "zh": "使用 fpcx64mm 和 oioUsePascalMM 的 FPC 后端不再在退出时输出内存泄漏报告。WAPT 的新默认值不会影响 SChannel 分配。",
+        "ru": "В бэкендах FPC с fpcx64mm и oioUsePascalMM отчёт об утечках памяти при завершении отключён. Новая настройка WAPT не меняет аллокации SChannel."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.lib.openssl11"
+      ]
+    },
+    {
+      "sha": "173a433e922287ce69ed482d6a05e80a6916f2c0",
+      "category": "fix",
+      "severity": "low",
+      "action": "review",
+      "headline": {
+        "en": "WAPT routes turn connection affinity back on",
+        "fr": "Les routes WAPT réactivent l’affinité de connexion",
+        "zh": "WAPT 路由重新开启连接亲和性",
+        "ru": "Маршруты WAPT снова включают привязку соединений"
+      },
+      "what_changed": {
+        "en": "TWaptRouteSettings.Create explicitly enables ConnectionAffinity again; AuthorizeRequest uses FindNameValuePointer to check that a Range value is present without copying it. OpenSSL policy constants do not change.",
+        "fr": "TWaptRouteSettings.Create réactive explicitement ConnectionAffinity ; AuthorizeRequest vérifie la présence d’une valeur Range avec FindNameValuePointer sans la copier. Les constantes de politique OpenSSL ne changent pas.",
+        "zh": "TWaptRouteSettings.Create 再次显式启用 ConnectionAffinity；AuthorizeRequest 使用 FindNameValuePointer 检查 Range 值，无需复制。OpenSSL 策略常量未改动。",
+        "ru": "TWaptRouteSettings.Create снова явно включает ConnectionAffinity; AuthorizeRequest проверяет наличие значения Range через FindNameValuePointer без копирования. Константы политики OpenSSL не изменились."
+      },
+      "impact": {
+        "en": "WAPT deployments with multiple upstream routes should check their affinity configuration. The setting is specific to the WAPT route subclass.",
+        "fr": "Les déploiements WAPT avec plusieurs routes d’origine doivent vérifier leur configuration d’affinité. Ce réglage est propre à la sous-classe de routes WAPT.",
+        "zh": "具有多个上游路由的 WAPT 部署应检查亲和配置；该设置仅针对 WAPT 路由子类。",
+        "ru": "В установках WAPT с несколькими маршрутами к серверам-источникам стоит проверить настройки привязки. Изменение относится к подклассу маршрута WAPT."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.lib.openssl11",
+        "test.core.crypt"
+      ]
+    },
+    {
+      "sha": "c1d43e4c28279c290ff795ffc3393b5e2c767ad6",
+      "category": "feature",
+      "severity": "medium",
+      "action": "none",
+      "headline": {
+        "en": "FPC x86-64 allocator diagnostics gain runtime controls",
+        "fr": "Les diagnostics de l’allocateur FPC x86-64 deviennent configurables à l’exécution",
+        "zh": "FPC x86-64 分配器诊断支持运行时控制",
+        "ru": "Диагностику аллокатора FPC x86-64 можно настроить во время работы"
+      },
+      "what_changed": {
+        "en": "mormot.core.os exposes GetFpcMMOptions for fpcx64mm to suppress memory or object leak reports or skip full cleanup where possible; it cannot enable features compiled out.",
+        "fr": "mormot.core.os expose GetFpcMMOptions pour désactiver les rapports de fuites mémoire ou d’objets de fpcx64mm, ou éviter le nettoyage complet lorsque possible ; il ne réactive pas les fonctions exclues à la compilation.",
+        "zh": "mormot.core.os 提供 GetFpcMMOptions，可关闭 fpcx64mm 的内存或对象泄漏报告，并在允许时跳过完整清理；无法启用编译时排除的功能。",
+        "ru": "mormot.core.os предоставляет GetFpcMMOptions для отключения отчётов об утечках памяти или объектов в fpcx64mm либо пропуска полной очистки, если это возможно. Исключённые при сборке возможности не включаются."
+      },
+      "impact": {
+        "en": "FPC x86-64 services using fpcx64mm can tune shutdown diagnostics before concurrent access. Delphi or other allocators get an inert fallback set.",
+        "fr": "Les services FPC x86-64 utilisant fpcx64mm peuvent régler les diagnostics d’arrêt avant tout accès concurrent. Delphi et les autres allocateurs reçoivent un ensemble sans effet.",
+        "zh": "使用 fpcx64mm 的 FPC x86-64 服务可在并发访问前调整退出诊断。Delphi 或其他分配器返回无实际作用的选项集。",
+        "ru": "Сервисы FPC x86-64 с fpcx64mm могут настраивать диагностику завершения до начала конкурентного доступа. В Delphi и с другими аллокаторами набор параметров не оказывает действия."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.fpcx64mm",
+        "mormot.core.os"
+      ],
+      "api_changes": [
+        {
+          "symbol": "GetFpcMMOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "TFpcMMOption",
+          "change": "added"
+        },
+        {
+          "symbol": "TFpcMMOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "PFpcMMOptions",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "d0a7e9d241e79c7705b520f0cb21f832acf3e627",
+      "category": "fix",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Static OpenSSL initialization checks the requested policy",
+        "fr": "L’initialisation OpenSSL statique vérifie la politique demandée",
+        "zh": "静态 OpenSSL 初始化检查请求的策略",
+        "ru": "Статический OpenSSL проверяет заданную политику при инициализации"
+      },
+      "what_changed": {
+        "en": "Static OpenSSL initialization now checks both OpenSslRequiredVersion and, with oioSafeOnly, OpenSslVersionIsSafe. The latter gains an optional UTC Unix timestamp for deterministic checks.",
+        "fr": "L’initialisation OpenSSL statique vérifie OpenSslRequiredVersion et, avec oioSafeOnly, OpenSslVersionIsSafe. Cette dernière accepte un horodatage Unix UTC facultatif pour des vérifications déterministes.",
+        "zh": "静态 OpenSSL 初始化现在检查 OpenSslRequiredVersion；启用 oioSafeOnly 时也检查 OpenSslVersionIsSafe。后者新增可选 UTC Unix 时间戳，便于确定性检查。",
+        "ru": "При инициализации статического OpenSSL проверяется OpenSslRequiredVersion, а с oioSafeOnly — ещё и OpenSslVersionIsSafe. Последняя принимает необязательную метку времени Unix в UTC для воспроизводимых проверок."
+      },
+      "impact": {
+        "en": "FPC or Delphi backends with static OpenSSL and a configured floor or strict policy may reject a bundled library at startup. Existing direct calls can still omit the UTC argument.",
+        "fr": "Les backends FPC ou Delphi avec OpenSSL statique et un minimum configuré ou une politique stricte peuvent refuser la bibliothèque intégrée au démarrage. Les appels directs existants peuvent omettre l’argument UTC.",
+        "zh": "设置了最低版本或严格策略的 FPC 或 Delphi 静态 OpenSSL 后端可能在启动时拒绝内置库。现有直接调用仍可省略 UTC 参数。",
+        "ru": "Бэкенды FPC или Delphi со статическим OpenSSL и заданным минимумом либо строгой политикой могут отклонить встроенную библиотеку при запуске. Прямые вызовы по-прежнему могут не передавать аргумент UTC."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.lib.openssl11",
+        "test.core.crypt"
+      ],
+      "api_changes": [
+        {
+          "symbol": "OpenSslRequiredVersion",
+          "change": "added"
+        },
+        {
+          "symbol": "OpenSslVersionIsSafe",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "8da3e8acec04b1ee8f65c987457afbbed198497e",
+      "category": "fix",
+      "severity": "high",
+      "action": "review",
+      "headline": {
+        "en": "Native reverse proxies preserve encoded bodies and origin range headers",
+        "fr": "Le proxy inverse natif préserve les corps encodés et les en-têtes de plage",
+        "zh": "原生反向代理保留编码体和源站范围标头",
+        "ru": "Нативный обратный прокси сохраняет закодированные тела и заголовки диапазонов"
+      },
+      "what_changed": {
+        "en": "The native proxy uses hroProxyContent to skip local request decoding on forwarding routes, retaining Content-Encoding. Response handling preserves the origin’s range headers instead of substituting Accept-Ranges: none on proxied streams.",
+        "fr": "Le proxy natif utilise hroProxyContent pour ne pas décoder localement les requêtes relayées et conserver Content-Encoding. Les flux relayés conservent les en-têtes de plage de l’origine sans remplacer leur valeur par Accept-Ranges: none.",
+        "zh": "原生代理通过 hroProxyContent 跳过转发路由上的本地请求解码，并保留 Content-Encoding。代理响应流保留源站范围标头，不再替换为 Accept-Ranges: none。",
+        "ru": "Нативный прокси использует hroProxyContent, чтобы не декодировать пересылаемые запросы локально и сохранять Content-Encoding. В потоковых ответах сохраняются заголовки диапазонов источника без подстановки Accept-Ranges: none."
+      },
+      "impact": {
+        "en": "Delphi and FPC native reverse proxies can forward encoded uploads and relay range metadata from an origin; normal local handlers retain their decoding path.",
+        "fr": "Les proxys inverses natifs Delphi et FPC peuvent relayer les téléversements encodés et les métadonnées de plage de l’origine ; les gestionnaires locaux conservent leur décodage normal.",
+        "zh": "Delphi 和 FPC 原生反向代理可转发编码上传并保留源站范围元数据；常规本地处理程序维持原有解码流程。",
+        "ru": "Нативные обратные прокси Delphi и FPC пересылают закодированные загрузки и метаданные диапазонов источника; локальные обработчики сохраняют обычное декодирование."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "mormot.net.server"
+      ],
+      "action_detail": {
+        "en": "Check that encoded uploads arrive byte-for-byte at the origin and that streamed partial responses preserve the origin’s range headers.",
+        "fr": "Vérifiez que les corps encodés arrivent à l’origine octet pour octet et que les réponses partielles en flux conservent les en-têtes de plage.",
+        "zh": "验证编码上传到达源站时字节完全一致，并检查流式分段响应是否保留源站范围标头。",
+        "ru": "Проверьте побайтовое совпадение закодированной загрузки на сервере-источнике и сохранение заголовков диапазонов в потоковых частичных ответах."
+      },
+      "api_changes": [
+        {
+          "symbol": "hroProxyContent",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "8d774961baf6ef1f55b52da00e80b50b2acc1a33",
+      "category": "feature",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "OpenSSL gets process-wide startup options",
+        "fr": "OpenSSL reçoit des options d’initialisation pour tout le processus",
+        "zh": "OpenSSL 新增进程级启动选项",
+        "ru": "У OpenSSL появились параметры запуска для всего процесса"
+      },
+      "what_changed": {
+        "en": "OpenSslInitOptions controls allocator selection, version policy, config loading and explicit cleanup. OpenSslActiveOptions records the successful settings, and OpenSslMinVersion can raise the library version floor. OPENSSLUSERTLMM is deprecated but still sets the default allocator option.",
+        "fr": "OpenSslInitOptions règle l’allocateur, la politique de version, le chargement de la configuration et le nettoyage explicite. OpenSslActiveOptions mémorise les réglages appliqués ; OpenSslMinVersion peut relever le minimum. OPENSSLUSERTLMM est obsolète mais définit toujours l’option d’allocation par défaut.",
+        "zh": "OpenSslInitOptions 控制分配器、版本策略、配置加载和显式清理。OpenSslActiveOptions 记录实际生效的选项；OpenSslMinVersion 可以提高最低版本。OPENSSLUSERTLMM 已弃用，但仍可设置默认分配选项。",
+        "ru": "OpenSslInitOptions управляет выбором аллокатора, политикой версий, загрузкой конфигурации и явной очисткой. OpenSslActiveOptions хранит применённые параметры, а OpenSslMinVersion повышает минимум версии. OPENSSLUSERTLMM объявлен устаревшим, но ещё задаёт параметр аллокатора по умолчанию."
+      },
+      "impact": {
+        "en": "Delphi and FPC services must set these options before first OpenSSL use. oioNoConfig skips automatic openssl.cnf loading, including system provider or FIPS configuration; explicit cleanup is only for programs that own all OpenSSL use in the process.",
+        "fr": "Les services Delphi et FPC doivent définir ces options avant le premier usage d’OpenSSL. oioNoConfig ignore le chargement automatique de openssl.cnf, y compris les réglages système des fournisseurs ou de FIPS ; le nettoyage explicite est réservé aux programmes maîtres de tous les usages d’OpenSSL du processus.",
+        "zh": "Delphi 和 FPC 服务必须在首次使用 OpenSSL 前设置选项。oioNoConfig 跳过 openssl.cnf 自动加载，包括系统提供程序或 FIPS 配置；显式清理仅适用于控制进程中所有 OpenSSL 用途的程序。",
+        "ru": "Сервисы Delphi и FPC должны задать параметры до первого обращения к OpenSSL. oioNoConfig отключает автозагрузку openssl.cnf, включая системные настройки провайдеров или FIPS; явная очистка подходит только программам, полностью контролирующим OpenSSL в процессе."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.log",
+        "mormot.lib.openssl11"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TOpenSslInitOption",
+          "change": "added"
+        },
+        {
+          "symbol": "TOpenSslInitOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "OpenSslInitOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "OpenSslActiveOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "OpenSslMinVersion",
+          "change": "added"
+        },
+        {
+          "symbol": "OpenSslVersionIsSafe",
+          "change": "added"
+        },
+        {
+          "symbol": "OPENSSLUSERTLMM",
+          "change": "deprecated"
+        }
+      ]
+    },
+    {
+      "sha": "bcdcf3ccc4b8fbda80ec3f4e7492e780e8395bff",
+      "category": "feature",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "Command-line switches can accept an optional value",
+        "fr": "Les options de ligne de commande acceptent une valeur facultative",
+        "zh": "命令行开关可接受可选值",
+        "ru": "Ключи командной строки могут принимать необязательное значение"
+      },
+      "what_changed": {
+        "en": "TExecutableCommandLine.Flag adds two overloads for bare switches or switches carrying a value. A value fills a shared variable only if it is empty; DetectUnknown checks unused inputs.",
+        "fr": "TExecutableCommandLine.Flag ajoute deux surcharges pour les options seules ou avec une valeur. Une valeur ne remplit la variable partagée que si elle est vide ; DetectUnknown vérifie les entrées inutilisées.",
+        "zh": "TExecutableCommandLine.Flag 新增两个重载，支持无值或有值开关。只有共享变量为空时才填入值；DetectUnknown 检查未使用的输入。",
+        "ru": "TExecutableCommandLine.Flag добавляет две перегрузки для ключей с аргументом и без него. Значение записывается только в пустую общую переменную; DetectUnknown проверяет необработанные аргументы."
+      },
+      "impact": {
+        "en": "Delphi and FPC tools can replace custom optional-argument parsing; existing Option and Get callers need no change.",
+        "fr": "Les outils Delphi et FPC peuvent remplacer leur analyse d’arguments facultatifs ; les appels existants à Option et Get restent inchangés.",
+        "zh": "Delphi 和 FPC 工具可以替换自定义的可选参数解析；现有 Option 和 Get 调用无需修改。",
+        "ru": "Утилиты Delphi и FPC могут отказаться от собственного разбора необязательных аргументов; существующие вызовы Option и Get менять не нужно."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.os",
+        "test.core.base"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TExecutableCommandLine.Flag",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "bc7ee7cdfb049f7a72858faacfe749cb41928953",
+      "category": "tests",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "WebSocket reconnect tests start earlier and poll more often",
+        "fr": "Les tests de reconnexion WebSocket démarrent plus tôt et interrogent plus souvent",
+        "zh": "WebSocket 重连测试更早启动并提高轮询频率",
+        "ru": "Тесты переподключения WebSocket запускаются раньше и опрашивают чаще"
+      },
+      "what_changed": {
+        "en": "test.soa.network starts DoWebSocketsReconnect as a background test and sets client and server LoopDelay to 10 for the test.",
+        "fr": "test.soa.network lance DoWebSocketsReconnect en arrière-plan et règle LoopDelay à 10 côté client et serveur pour ce test.",
+        "zh": "test.soa.network 在后台启动 DoWebSocketsReconnect，并仅为测试将客户端和服务器的 LoopDelay 设为 10。",
+        "ru": "test.soa.network запускает DoWebSocketsReconnect в фоне и задаёт LoopDelay равным 10 на клиенте и сервере в тесте."
+      },
+      "impact": {
+        "en": "Only the test runner’s scheduling and socket loop timing change; production clients keep their existing settings.",
+        "fr": "Seuls l’ordonnancement des tests et la cadence de leur boucle réseau changent ; les clients en production conservent leurs réglages.",
+        "zh": "只有测试调度和测试中的套接字循环时序改变，生产客户端设置不变。",
+        "ru": "Меняются лишь порядок выполнения тестов и частота их сетевого цикла; настройки рабочих клиентов остаются прежними."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "test.soa.network"
+      ]
+    },
+    {
+      "sha": "4bc526001646f85c160c9e8155aea9e93ffce6e5",
+      "category": "fix",
+      "severity": "high",
+      "action": "review",
+      "headline": {
+        "en": "SOA callback retention is negotiated in REST requests",
+        "fr": "La conservation des callbacks SOA se négocie dans les requêtes REST",
+        "zh": "SOA 回调保留改由 REST 请求协商",
+        "ru": "Сохранение обратных вызовов SOA согласуется в REST-запросах"
+      },
+      "what_changed": {
+        "en": "The client sends REST_HEADER_RESTORE_CALLBACKS inside REST requests over upgraded sockets rather than in the WebSocket handshake. The server requires the opt-in on a secured, authenticated WebSocket before retaining the callback.",
+        "fr": "Le client envoie REST_HEADER_RESTORE_CALLBACKS dans les requêtes REST sur le socket après sa mise à niveau, plutôt que lors de la négociation WebSocket. Le serveur exige cette demande sur un WebSocket sécurisé et authentifié pour conserver le callback.",
+        "zh": "客户端在已升级套接字的 REST 请求中发送 REST_HEADER_RESTORE_CALLBACKS，不再在 WebSocket 握手中发送。服务器只在已认证的安全 WebSocket 上收到明确请求后保留回调。",
+        "ru": "Клиент передаёт REST_HEADER_RESTORE_CALLBACKS в REST-запросах поверх уже установленного WebSocket, а не при рукопожатии. Сервер сохраняет обратный вызов только при наличии запроса на защищённом аутентифицированном WebSocket."
+      },
+      "impact": {
+        "en": "Delphi and FPC SOA deployments should test callback recovery with both endpoints updated; the earlier handshake flag no longer opts in. Notifications missed while offline are not replayed.",
+        "fr": "Les déploiements SOA Delphi et FPC doivent tester la récupération des callbacks après mise à jour des deux extrémités ; l’ancien indicateur de négociation ne suffit plus. Les notifications manquées hors ligne ne sont pas rejouées.",
+        "zh": "Delphi 和 FPC SOA 部署应更新两端后测试回调恢复；之前的握手标志不再生效。离线期间错过的通知不会重放。",
+        "ru": "В SOA-системах на Delphi и FPC проверяйте восстановление после обновления обеих сторон: прежний флаг рукопожатия больше не включает сохранение. Пропущенные уведомления не воспроизводятся."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.http",
+        "mormot.net.ws.client",
+        "mormot.net.ws.core",
+        "mormot.rest.client",
+        "mormot.rest.core",
+        "mormot.rest.http.client",
+        "mormot.rest.server",
+        "mormot.soa.server",
+        "test.soa.network"
+      ],
+      "action_detail": {
+        "en": "Break and re-establish a WSS or encrypted synopsebin session and verify RestoredCallbacks before deciding to register again.",
+        "fr": "Interrompez puis rétablissez une connexion WSS ou synopsebin chiffrée, puis vérifiez RestoredCallbacks avant de réinscrire les callbacks.",
+        "zh": "断开并重新建立 WSS 或加密 synopsebin 连接，在决定是否重新注册前检查 RestoredCallbacks。",
+        "ru": "Разорвите и восстановите соединение WSS или зашифрованное synopsebin и проверьте RestoredCallbacks перед повторной регистрацией."
+      },
+      "api_changes": [
+        {
+          "symbol": "REST_HEADER_RESTORE_CALLBACKS",
+          "change": "added"
+        },
+        {
+          "symbol": "hsrRestoreCallbacks",
+          "change": "removed"
+        },
+        {
+          "symbol": "llfRestoreCallbacks",
+          "change": "removed"
+        }
+      ]
+    },
+    {
+      "sha": "db807704ab7df44ede4eefdc2f636bd6aa22b4b9",
+      "category": "tests",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "WebSocket heartbeat coverage uses a controlled clock",
+        "fr": "Les tests de heartbeat WebSocket utilisent une horloge contrôlée",
+        "zh": "WebSocket 心跳测试使用可控时钟",
+        "ru": "Тесты heartbeat WebSocket используют управляемые часы"
+      },
+      "what_changed": {
+        "en": "TWebSocketProcess.CheckHeartbeat passes its monotonic timestamp to SendPing. Tests can drive deadlines in memory; real-time integration tests have a separate wsheartbeatwire switch.",
+        "fr": "TWebSocketProcess.CheckHeartbeat transmet son horodatage monotone à SendPing. Les tests pilotent les délais en mémoire ; les tests d’intégration en temps réel ont l’option wsheartbeatwire.",
+        "zh": "TWebSocketProcess.CheckHeartbeat 将单调时钟时间戳传给 SendPing。测试可在内存中推进超时，实时集成测试有独立的 wsheartbeatwire 开关。",
+        "ru": "TWebSocketProcess.CheckHeartbeat передаёт свою монотонную метку в SendPing. Тесты могут управлять сроками в памяти, а проверки на реальных сокетах запускаются флагом wsheartbeatwire."
+      },
+      "impact": {
+        "en": "Heartbeat scheduling uses one timestamp for checking and sending; the test split needs no Delphi or FPC application change.",
+        "fr": "Le contrôle d’échéance et l’envoi du heartbeat partagent la même heure ; la séparation des tests ne requiert aucun changement applicatif Delphi ou FPC.",
+        "zh": "心跳检查和发送共享同一时间戳；拆分测试不需要修改 Delphi 或 FPC 应用。",
+        "ru": "Проверка срока и отправка используют одну метку времени; разделение тестов не требует изменений приложений Delphi и FPC."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.ws.core",
+        "test.net.proto"
+      ]
+    },
+    {
+      "sha": "c5dfa2741dd8bc73686a4219efcffcba33034029",
+      "category": "fix",
+      "severity": "high",
+      "action": "upgrade-recommended",
+      "headline": {
+        "en": "Async reverse proxies retire hung-up write subscriptions",
+        "fr": "Les proxys asynchrones retirent les abonnements d’écriture après rupture",
+        "zh": "异步反向代理在连接挂断后移除写入订阅",
+        "ru": "Асинхронный прокси снимает подписку на запись после разрыва"
+      },
+      "what_changed": {
+        "en": "TPollAsyncSockets.ProcessWrite routes terminal error and hangup events through WriteFailed on non-IOCP writers when not already waiting for a write, so an idle or paused reader does not have to clean up the writer.",
+        "fr": "Hors IOCP, TPollAsyncSockets.ProcessWrite traite les erreurs terminales et ruptures via WriteFailed si aucune écriture n’est déjà en attente. Un lecteur inactif ou suspendu n’a donc pas à nettoyer l’abonnement d’écriture.",
+        "zh": "非 IOCP 环境中，如果未在等待写入，TPollAsyncSockets.ProcessWrite 会将终止错误和挂断事件交给 WriteFailed，无需依赖空闲或暂停的读取端清理写入订阅。",
+        "ru": "Вне IOCP TPollAsyncSockets.ProcessWrite обрабатывает конечные ошибки и разрывы через WriteFailed, если запись ещё не ожидается. Неактивному или приостановленному читателю не нужно очищать подписку на запись."
+      },
+      "impact": {
+        "en": "On Linux epoll, Delphi and FPC async proxies can stop repeatedly receiving terminal write events when an upload is cut short. The new fallback is not used by Windows IOCP.",
+        "fr": "Sous Linux avec epoll, les proxys asynchrones Delphi et FPC cessent de recevoir en boucle les événements d’écriture terminaux après une interruption du téléversement. Windows IOCP n’emprunte pas ce nouveau chemin.",
+        "zh": "Linux epoll 上的 Delphi 和 FPC 异步代理可避免上传中断后反复收到终止写入事件。Windows IOCP 不使用这条新路径。",
+        "ru": "В Linux с epoll асинхронный прокси Delphi или FPC перестаёт получать одни и те же конечные события записи после обрыва загрузки. Новый путь не используется Windows IOCP."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.sock",
+        "test.net.proto"
+      ],
+      "action_detail": {
+        "en": "Prioritize testing on Linux proxies that relay uploads; verify worker CPU returns to idle after the peer disconnects.",
+        "fr": "Testez en priorité les proxys Linux qui relaient des téléversements et vérifiez que le CPU revient au repos après déconnexion.",
+        "zh": "优先测试转发上传的 Linux 代理，确认对端断开后工作线程的 CPU 占用回到空闲水平。",
+        "ru": "В первую очередь проверьте прокси Linux, пересылающие загрузки: после разрыва соединения нагрузка на CPU должна вернуться к уровню простоя."
+      }
+    },
+    {
+      "sha": "b8347e3abc48bdc755a8f6a64c86e7110c995489",
+      "category": "feature",
+      "severity": "high",
+      "action": "review",
+      "headline": {
+        "en": "REST clients retain callbacks across secured WebSocket reconnects",
+        "fr": "Les clients REST conservent les callbacks après une reconnexion WebSocket sécurisée",
+        "zh": "REST 客户端可在安全 WebSocket 重连后保留回调",
+        "ru": "REST-клиенты сохраняют обратные вызовы при защищённом переподключении"
+      },
+      "what_changed": {
+        "en": "TRestHttpClientWebsockets defaults to background reconnect and callback restoration. The server can suspend eligible callbacks until release or session expiry, and confirms the destination connection ID when moving them.",
+        "fr": "TRestHttpClientWebsockets active par défaut la reconnexion en arrière-plan et la restauration des callbacks. Le serveur peut suspendre les callbacks admissibles jusqu’à leur libération ou l’expiration de la session, et confirme l’identifiant de connexion de destination.",
+        "zh": "TRestHttpClientWebsockets 默认启用后台重连和回调恢复。服务器可暂停符合条件的回调，直到显式释放或会话过期，并在迁移时确认目标连接 ID。",
+        "ru": "TRestHttpClientWebsockets по умолчанию включает фоновое переподключение и восстановление обратных вызовов. Сервер может приостановить подходящие вызовы до освобождения или окончания сессии и подтверждает ID нового соединения."
+      },
+      "impact": {
+        "en": "Delphi and FPC SOA clients using WSS or encrypted synopsebin may resume subscriptions in the same authenticated session. Lost notifications are not replayed; a later commit changes how opt-in is sent.",
+        "fr": "Les clients SOA Delphi et FPC en WSS ou synopsebin chiffré peuvent retrouver leurs abonnements dans la même session authentifiée. Les notifications perdues ne sont pas rejouées ; un commit ultérieur change le mécanisme de demande.",
+        "zh": "使用 WSS 或加密 synopsebin 的 Delphi 和 FPC SOA 客户端可在同一已认证会话中恢复订阅。丢失的通知不会重放；随后提交修改了请求方式。",
+        "ru": "Клиенты SOA на Delphi и FPC с WSS или зашифрованным synopsebin могут восстановить подписки в той же аутентифицированной сессии. Потерянные уведомления не повторяются; следующий коммит меняет способ передачи запроса."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.http",
+        "mormot.net.ws.client",
+        "mormot.net.ws.core",
+        "mormot.rest.core",
+        "mormot.rest.http.client",
+        "mormot.rest.server",
+        "mormot.soa.server",
+        "test.soa.network"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TWebSocketProcessSettings.ClientAutoReconnect",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TWebSocketProcessSettings.ClientRestoreCallbacks",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TRestHttpClientWebsockets.RestoredCallbacks",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "hsrRestoreCallbacks",
+          "change": "added"
+        },
+        {
+          "symbol": "llfRestoreCallbacks",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "be7ef75ed7938365eed7f2a03faad7ec27451775",
+      "category": "chore",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "The WAPT sample adopts the shared command-line parser",
+        "fr": "L’exemple WAPT adopte l’analyseur de ligne de commande commun",
+        "zh": "WAPT 示例采用共享命令行解析器",
+        "ru": "Пример WAPT использует общий разбор командной строки"
+      },
+      "what_changed": {
+        "en": "waptserver.dpr uses TExecutableCommandLine for options, help and mode selection, and calls WinQuoteCommandArg for Windows service arguments.",
+        "fr": "waptserver.dpr utilise TExecutableCommandLine pour les options, l’aide et le choix du mode, ainsi que WinQuoteCommandArg pour les arguments du service Windows.",
+        "zh": "waptserver.dpr 使用 TExecutableCommandLine 处理选项、帮助和模式，并调用 WinQuoteCommandArg 处理 Windows 服务参数。",
+        "ru": "waptserver.dpr использует TExecutableCommandLine для параметров, справки и выбора режима, а WinQuoteCommandArg — для аргументов службы Windows."
+      },
+      "impact": {
+        "en": "This changes the WAPT executable’s argument handling, not the command-line behavior of other Delphi or FPC services.",
+        "fr": "Le traitement des arguments change dans l’exécutable WAPT, sans toucher à celui des autres services Delphi ou FPC.",
+        "zh": "只改变 WAPT 可执行程序处理参数的方式，不影响其他 Delphi 或 FPC 服务的命令行行为。",
+        "ru": "Меняется обработка аргументов программы WAPT, но не командная строка других сервисов Delphi и FPC."
+      },
+      "confidence": "confirmed",
+      "units": []
+    },
+    {
+      "sha": "d322837eac3529fc6700b09ff7b7e8778af6add7",
+      "category": "feature",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "Windows programs can quote a native command argument directly",
+        "fr": "Les programmes Windows peuvent citer directement un argument natif",
+        "zh": "Windows 程序可直接为原生命令参数加引号",
+        "ru": "Программы Windows могут экранировать отдельный аргумент"
+      },
+      "what_changed": {
+        "en": "mormot.core.os exports WinQuoteCommandArg for CommandLineToArgvW-style parsing, including embedded quotes and trailing backslashes. AppendArg delegates to it with AlwaysQuote=false.",
+        "fr": "mormot.core.os expose WinQuoteCommandArg pour la syntaxe de CommandLineToArgvW, y compris les guillemets internes et les barres obliques inverses finales. AppendArg l’appelle avec AlwaysQuote=false.",
+        "zh": "mormot.core.os 导出 WinQuoteCommandArg，遵循 CommandLineToArgvW 的解析规则，包括内嵌引号和末尾反斜杠。AppendArg 以 AlwaysQuote=false 调用它。",
+        "ru": "mormot.core.os экспортирует WinQuoteCommandArg по правилам CommandLineToArgvW, включая вложенные кавычки и конечные обратные косые черты. AppendArg вызывает её с AlwaysQuote=false."
+      },
+      "impact": {
+        "en": "Delphi and FPC Windows services can use the helper for native process or service arguments, not for escaping cmd.exe or PowerShell syntax. POSIX is unchanged.",
+        "fr": "Les services Windows Delphi et FPC peuvent l’utiliser pour les arguments natifs de processus ou de services, mais pas pour échapper la syntaxe de cmd.exe ou PowerShell. POSIX ne change pas.",
+        "zh": "Delphi 和 FPC 的 Windows 服务可用它处理原生进程或服务参数，不能用来转义 cmd.exe 或 PowerShell 语法。POSIX 不受影响。",
+        "ru": "Сервисы Delphi и FPC под Windows могут использовать функцию для нативных аргументов процессов и служб, но не для экранирования синтаксиса cmd.exe или PowerShell. POSIX не затронут."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.os",
+        "mormot.net.ws.async",
+        "mormot.net.ws.client",
+        "test.core.base"
+      ],
+      "api_changes": [
+        {
+          "symbol": "WinQuoteCommandArg",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "56b3f3fa465baf514ed62e94bd4db35232d72d33",
+      "category": "fix",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "WAPT route checks read the parsed upgrade and range headers",
+        "fr": "Les contrôles de route WAPT lisent les en-têtes Upgrade et Range déjà analysés",
+        "zh": "WAPT 路由检查读取已解析的 Upgrade 和 Range 标头",
+        "ru": "Проверки маршрутов WAPT читают разобранные заголовки Upgrade и Range"
+      },
+      "what_changed": {
+        "en": "TWaptRouteSettings.AuthorizeRequest checks front.Http.Upgrade and reads Range from Ctxt.InHeaders before applying the WebSocket and range policies.",
+        "fr": "TWaptRouteSettings.AuthorizeRequest consulte front.Http.Upgrade et lit Range dans Ctxt.InHeaders avant d’appliquer les règles WebSocket et de plage.",
+        "zh": "TWaptRouteSettings.AuthorizeRequest 检查 front.Http.Upgrade，并从 Ctxt.InHeaders 读取 Range，再执行 WebSocket 与范围策略。",
+        "ru": "TWaptRouteSettings.AuthorizeRequest проверяет front.Http.Upgrade и читает Range из Ctxt.InHeaders перед применением правил WebSocket и диапазонов."
+      },
+      "impact": {
+        "en": "The WAPT sample enforces its configured WebSocket and range rules using the parsed request. The framework’s generic authorization API does not change.",
+        "fr": "L’exemple WAPT applique ses règles WebSocket et de plage à partir de la requête analysée. L’API générique d’autorisation du framework ne change pas.",
+        "zh": "WAPT 示例使用解析后的请求执行已配置的 WebSocket 和范围规则。框架的通用授权 API 不变。",
+        "ru": "Пример WAPT применяет настроенные правила WebSocket и диапазонов по разобранному запросу. Общий API авторизации фреймворка не меняется."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy"
+      ]
+    },
+    {
+      "sha": "08f937cd9e0b1fcd0fe4b6c595092202f94134cf",
+      "category": "feature",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "REST WebSocket clients gain optional idle reconnection",
+        "fr": "Les clients REST WebSocket gagnent une reconnexion au repos facultative",
+        "zh": "REST WebSocket 客户端新增可选空闲重连",
+        "ru": "REST-клиенты WebSocket могут переподключаться в простое"
+      },
+      "what_changed": {
+        "en": "ClientAutoReconnect adds a background retry path with randomized delay, initially off by default. TRestHttpClientWebsockets exposes RestoredCallbacks before OnWebSocketsUpgraded; ClientReplaceConnectionID accepts an optional REST context.",
+        "fr": "ClientAutoReconnect ajoute une reprise en arrière-plan avec délai aléatoire, initialement désactivée. TRestHttpClientWebsockets expose RestoredCallbacks avant OnWebSocketsUpgraded ; ClientReplaceConnectionID accepte un contexte REST facultatif.",
+        "zh": "ClientAutoReconnect 增加带随机延迟的后台重试，最初默认关闭。TRestHttpClientWebsockets 在 OnWebSocketsUpgraded 前提供 RestoredCallbacks；ClientReplaceConnectionID 接受可选 REST 上下文。",
+        "ru": "ClientAutoReconnect добавляет фоновый повтор с задержкой со случайной составляющей; изначально он выключен. TRestHttpClientWebsockets предоставляет RestoredCallbacks до OnWebSocketsUpgraded; ClientReplaceConnectionID принимает необязательный контекст REST."
+      },
+      "impact": {
+        "en": "Delphi and FPC clients enabling idle retry need thread-safe upgrade handlers. A later commit enables retry by default for TRestHttpClientWebsockets.",
+        "fr": "Les clients Delphi et FPC qui activent cette reprise doivent utiliser des gestionnaires de mise à niveau sûrs en multithread. Un commit ultérieur active la reprise par défaut dans TRestHttpClientWebsockets.",
+        "zh": "启用空闲重试的 Delphi 和 FPC 客户端需要线程安全的升级处理程序。后续提交在 TRestHttpClientWebsockets 中默认启用重试。",
+        "ru": "Клиентам Delphi и FPC с включённым фоновым повтором нужны потокобезопасные обработчики. Позднее повтор включён по умолчанию в TRestHttpClientWebsockets."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.ws.client",
+        "mormot.net.ws.core",
+        "mormot.rest.client",
+        "mormot.rest.http.client",
+        "mormot.rest.server",
+        "mormot.soa.server",
+        "test.soa.network"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TWebSocketProcessSettings.ClientAutoReconnect",
+          "change": "added"
+        },
+        {
+          "symbol": "TRestHttpClientWebsockets.RestoredCallbacks",
+          "change": "added"
+        },
+        {
+          "symbol": "TServiceContainerServer.ClientReplaceConnectionID",
+          "change": "signature-changed"
+        }
+      ]
+    },
+    {
+      "sha": "a678f24fbffbf3ab133e4cb089276d22973833c1",
+      "category": "fix",
+      "severity": "high",
+      "action": "review",
+      "headline": {
+        "en": "WebSocket traffic no longer masks missed heartbeat replies",
+        "fr": "Le trafic WebSocket ne masque plus les réponses de heartbeat manquantes",
+        "zh": "WebSocket 流量不再掩盖缺失的心跳应答",
+        "ru": "Трафик WebSocket больше не маскирует пропущенные ответы heartbeat"
+      },
+      "what_changed": {
+        "en": "TWebSocketProcess checks for a matching PONG on a heartbeat clock independent of socket traffic. DisconnectAfterInvalidHeartbeatCount counts failed sends and unanswered PINGs; zero leaves keep-alives on without a PONG deadline.",
+        "fr": "TWebSocketProcess attend un PONG correspondant selon une horloge indépendante du trafic. DisconnectAfterInvalidHeartbeatCount compte les envois échoués et les PING sans réponse ; zéro maintient les sondes sans échéance de PONG.",
+        "zh": "TWebSocketProcess 使用独立于套接字流量的心跳时钟检查匹配的 PONG。DisconnectAfterInvalidHeartbeatCount 统计发送失败和未应答的 PING；设为零时继续保活，但不设 PONG 截止时间。",
+        "ru": "TWebSocketProcess проверяет соответствующий PONG по таймеру, независимому от трафика. DisconnectAfterInvalidHeartbeatCount учитывает неудачные отправки и PING без ответа; ноль оставляет keep-alive без срока ожидания PONG."
+      },
+      "impact": {
+        "en": "Async and blocking WebSocket servers and clients can drop silent peers even during ongoing traffic. A long handler on the peer’s reader thread can now cause missed deadlines.",
+        "fr": "Les clients et serveurs WebSocket asynchrones ou bloquants peuvent fermer une connexion dont le pair ne répond plus, même en présence de trafic. Un traitement long sur le thread de lecture du pair peut faire dépasser l’échéance.",
+        "zh": "异步和阻塞式 WebSocket 服务端及客户端即使仍有流量，也能断开不应答的对端。对端读取线程上的耗时处理现在可能导致超时。",
+        "ru": "Асинхронные и блокирующие серверы и клиенты WebSocket могут отключить неотвечающего партнёра даже при трафике. Долгий обработчик в потоке чтения партнёра может привести к пропуску срока."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.ws.async",
+        "mormot.net.ws.client",
+        "mormot.net.ws.core",
+        "test.net.proto"
+      ],
+      "action_detail": {
+        "en": "Set HeartbeatDelay with enough margin for your longest reader-thread handler and test a peer that stops replying.",
+        "fr": "Prévoyez dans HeartbeatDelay une marge pour le plus long traitement sur le thread de lecture et testez un pair qui ne répond plus.",
+        "zh": "为读取线程最长的处理预留足够的 HeartbeatDelay，并测试对端停止应答的情形。",
+        "ru": "Задайте HeartbeatDelay с запасом на самый долгий обработчик в потоке чтения и проверьте сценарий, когда партнёр перестаёт отвечать."
+      },
+      "api_changes": [
+        {
+          "symbol": "TWebSocketProcessSettings.DisconnectAfterInvalidHeartbeatCount",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TWebSocketProcess.InvalidPingSendCount",
+          "change": "behaviour-changed"
+        }
+      ]
+    }
+  ]
+}
