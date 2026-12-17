@@ -1,0 +1,556 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-16",
+  "edition_title": {
+    "en": "ORM flush failures become visible and large HTTP JSON can stream",
+    "fr": "Les échecs ORM deviennent visibles et le JSON HTTP volumineux passe en flux",
+    "zh": "ORM 刷盘失败可见，大型 HTTP JSON 可流式输出",
+    "ru": "ORM сообщает о сбоях, а HTTP может отдавать большой JSON потоком"
+  },
+  "intro": {
+    "en": "Tracked in-memory ORM persistence now reports partial batch failures, even when the request itself succeeds. Large typed HTTP JSON responses can use a buffered stream where the server can send it directly. REST backends using HTTP Basic session cookies also gain consistent secure cookie naming."
+  },
+  "tldr": {
+    "en": [
+      "Tracked ORM flushes now report individual batch failures even when the HTTP status is 200.",
+      "Eligible HTTP handlers can return large typed JSON as an owned stream instead of a contiguous string.",
+      "HTTP Basic session authentication preserves the secure cookie name between login and subsequent requests.",
+      "ORM cache invalidation no longer reads an empty cache when an earlier ID removed its last entry."
+    ],
+    "fr": [
+      "Les vidages ORM signalent les échecs individuels même si le statut HTTP du lot vaut 200.",
+      "Les gestionnaires HTTP éligibles peuvent renvoyer le JSON volumineux dans un flux possédé au lieu d’une chaîne contiguë.",
+      "L’authentification de session HTTP Basic préserve le nom du cookie sécurisé entre la connexion et les requêtes suivantes.",
+      "L’invalidation ORM ne lit plus un cache vide après la suppression de sa dernière entrée par un ID précédent."
+    ],
+    "zh": [
+      "即使批次 HTTP 状态为 200，ORM 变更刷盘也会报告单项失败。",
+      "符合条件的 HTTP 处理程序可用自有流返回大型类型化 JSON，无需连续字符串。",
+      "HTTP Basic 会话认证在登录和后续请求之间保留安全 Cookie 名称。",
+      "若前一个 ID 移除了最后一个缓存条目，ORM 失效操作不再读取空缓存。"
+    ],
+    "ru": [
+      "Сохранение изменений ORM сообщает об отдельных сбоях даже при HTTP 200 для пакета.",
+      "Подходящие HTTP-обработчики могут вернуть большой типизированный JSON потоком, а не сплошной строкой.",
+      "Сессионная аутентификация HTTP Basic сохраняет защищённое имя cookie после входа.",
+      "Инвалидация ORM больше не читает пустой кэш, если предыдущий ID удалил последнюю запись."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Stage 2.4.18788, the edition head. No superseded_by records identify a later revision. Do not stop at the initial SetOutJson streaming commit: take the later FlushAsStream ownership fix. Check partial ORM flush failure handling, then compare large JSON responses with and without compression and verify HTTP Basic session continuity over HTTPS."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "Buffered JSON responses",
+        "fr": "Réponses JSON tamponnées",
+        "zh": "缓冲 JSON 响应",
+        "ru": "Буферизованные JSON-ответы"
+      },
+      "summary": {
+        "en": "Segmented storage lets an eligible JSON writer hand a stream to the HTTP response. The final ownership check only detaches a writer-owned stream.",
+        "fr": "Le stockage segmenté permet de transmettre un flux à la réponse HTTP. La vérification finale ne détache que les flux possédés par le rédacteur.",
+        "zh": "分段存储使符合条件的 JSON 写入器可以将流交给 HTTP 响应。最终的所有权检查只分离写入器拥有的流。",
+        "ru": "Сегментированное хранение позволяет передавать поток в HTTP-ответ. Итоговая проверка отсоединяет только поток, принадлежащий писателю."
+      },
+      "shas": [
+        "a085ec8ebcc99d4a175816fd5dd615ed7e0e1e48",
+        "5181367b3906c2acee4d09dc0e0ecda5372c0dfe",
+        "b37cc3781048e7ea9585166b84306b25f155f1f5",
+        "ccb8a197f1f2a7ab825fb69d02b31ce534062cf8",
+        "fd9e4e7b9d336868c4e37279b5a362aefc0031c1",
+        "bf7433a8b57d8af3ee90886145e8911a5426c50c"
+      ]
+    }
+  ],
+  "notes": {
+    "en": "This is a source review; Delphi and FPC runtime tests were not run for this edition.",
+    "fr": "Cette édition repose sur la lecture du code ; aucun test d’exécution Delphi ou FPC n’a été lancé.",
+    "zh": "本版基于源码审阅，未运行 Delphi 或 FPC 运行时测试。",
+    "ru": "Выпуск основан на чтении кода; тесты Delphi и FPC не запускались."
+  },
+  "entries": [
+    {
+      "sha": "5f2daee92d10ebb62ea6fb06da7830a9e5aeaa16",
+      "category": "chore",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "LangCmp delegates JSON output to the request context",
+        "fr": "LangCmp délègue la sortie JSON au contexte de requête",
+        "zh": "LangCmp 将 JSON 输出交给请求上下文",
+        "ru": "LangCmp передаёт формирование JSON контексту запроса"
+      },
+      "what_changed": {
+        "en": "TScheduler.DoOnRequest passes the typed trip array to SetOutJson and removes the sample’s separate serialization and timing helper.",
+        "fr": "TScheduler.DoOnRequest passe le tableau typé des trajets à SetOutJson et retire l’ancien auxiliaire de sérialisation et de chronométrage.",
+        "zh": "TScheduler.DoOnRequest 将带类型的行程数组交给 SetOutJson，并移除示例原有的序列化和计时辅助代码。",
+        "ru": "TScheduler.DoOnRequest передаёт типизированный массив поездок в SetOutJson и убирает отдельную сериализацию и замеры."
+      },
+      "impact": {
+        "en": "The LangCmp sample uses the new framework response path; other applications need no change for this commit.",
+        "fr": "L’exemple LangCmp utilise le nouveau chemin de réponse ; les autres applications n’ont rien à changer pour ce commit.",
+        "zh": "LangCmp 示例使用框架的新响应路径；其他应用无需为此提交修改代码。",
+        "ru": "Пример LangCmp использует новый путь формирования ответа; другим приложениям ничего менять не нужно."
+      },
+      "confidence": "confirmed",
+      "units": []
+    },
+    {
+      "sha": "bf7433a8b57d8af3ee90886145e8911a5426c50c",
+      "category": "feature",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Abstract HTTP request handlers gain typed JSON output",
+        "fr": "Les gestionnaires HTTP abstraits gagnent une sortie JSON typée",
+        "zh": "抽象 HTTP 请求处理程序新增类型化 JSON 输出",
+        "ru": "Абстрактный HTTP-запрос получает типизированный вывод JSON"
+      },
+      "what_changed": {
+        "en": "THttpServerRequestAbstract declares both typed SetOutJson overloads and SetOutTempJsonWriter as abstract virtual methods. Connection moves to the base class; THttpServerRequest overrides the JSON methods.",
+        "fr": "THttpServerRequestAbstract déclare les deux surcharges typées SetOutJson et SetOutTempJsonWriter comme méthodes virtuelles abstraites. Connection remonte dans la classe de base ; THttpServerRequest redéfinit les méthodes JSON.",
+        "zh": "THttpServerRequestAbstract 将两个类型化 SetOutJson 重载及 SetOutTempJsonWriter 声明为抽象虚方法。Connection 上移至基类；THttpServerRequest 重写这些 JSON 方法。",
+        "ru": "THttpServerRequestAbstract объявляет обе типизированные перегрузки SetOutJson и SetOutTempJsonWriter абстрактными виртуальными методами. Connection переносится в базовый класс; THttpServerRequest переопределяет методы JSON."
+      },
+      "impact": {
+        "en": "Delphi and FPC router callbacks can use typed JSON without casting to THttpServerRequest. Custom concrete descendants of THttpServerRequestAbstract should implement the new methods before using them.",
+        "fr": "Les callbacks de routage Delphi et FPC peuvent produire du JSON typé sans transtypage vers THttpServerRequest. Les descendants concrets personnalisés de THttpServerRequestAbstract doivent implémenter les nouvelles méthodes avant de les utiliser.",
+        "zh": "Delphi 和 FPC 的路由回调无需转换为 THttpServerRequest 即可输出类型化 JSON。THttpServerRequestAbstract 的自定义具体子类应在使用前实现新方法。",
+        "ru": "Обработчики маршрутов Delphi и FPC могут формировать типизированный JSON без приведения к THttpServerRequest. В собственных конкретных потомках THttpServerRequestAbstract следует реализовать новые методы перед их вызовом."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.http",
+        "mormot.net.proxy",
+        "mormot.net.server",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpServerRequestAbstract.SetOutJson",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpServerRequestAbstract.SetOutTempJsonWriter",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpServerRequestAbstract.Connection",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "fdf0c21f94e2884546ef1481f0bc0bdd671a1fb8",
+      "category": "fix",
+      "severity": "high",
+      "action": "upgrade-recommended",
+      "headline": {
+        "en": "Tracked ORM flushes report partial batch failures",
+        "fr": "Les vidages ORM suivis signalent les échecs partiels de lots",
+        "zh": "ORM 变更刷盘会报告批次部分失败",
+        "ru": "Сохранение изменений ORM сообщает о частичных сбоях пакета"
+      },
+      "what_changed": {
+        "en": "TRestStorageInMemory.TrackChangesAndFlush checks queueing and BatchSend results: inserts need a positive ID, updates and deletes need HTTP_SUCCESS, and the result count must match the batch.",
+        "fr": "TRestStorageInMemory.TrackChangesAndFlush vérifie la mise en file et les résultats de BatchSend : identifiant positif pour les insertions, HTTP_SUCCESS pour les modifications et suppressions, et autant de résultats que d’opérations.",
+        "zh": "TRestStorageInMemory.TrackChangesAndFlush 检查入队和 BatchSend 结果：插入须返回正 ID，更新和删除须返回 HTTP_SUCCESS，且结果数量须与批次匹配。",
+        "ru": "TRestStorageInMemory.TrackChangesAndFlush проверяет постановку операций и результаты BatchSend: для вставки нужен положительный ID, для обновления и удаления — HTTP_SUCCESS, а число результатов должно совпадать с размером пакета."
+      },
+      "impact": {
+        "en": "Delphi and FPC services can detect rejected writes even when the batch HTTP status is 200. A false return does not imply rollback or automatic replay; reconcile the persistent store.",
+        "fr": "Les services Delphi et FPC détectent les écritures rejetées même si le lot renvoie HTTP 200. Un retour false ne signifie ni annulation ni rejeu automatique ; rapprochez les données persistées.",
+        "zh": "Delphi 和 FPC 服务即使收到批次 HTTP 200，也可发现被拒绝的写入。返回 false 不代表回滚或自动重放；应核对持久化数据。",
+        "ru": "Сервисы Delphi и FPC обнаруживают отклонённую запись даже при HTTP 200 для пакета. Возврат false не означает отката или автоматического повтора: сверьте сохранённые данные."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.core",
+        "mormot.orm.storage",
+        "test.orm.sqlite3"
+      ],
+      "action_detail": {
+        "en": "Check callers handle false and reconcile partial writes instead of assuming they are retried.",
+        "fr": "Vérifiez que les appelants traitent false et réconcilient les écritures partielles sans supposer de nouvelle tentative.",
+        "zh": "确认调用方处理 false 并核对部分写入，不要假定框架会重试。",
+        "ru": "Проверьте обработку false и сверяйте частично сохранённые данные, не рассчитывая на повтор."
+      },
+      "api_changes": [
+        {
+          "symbol": "TRestStorageInMemory.TrackChangesAndFlush",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "27c5bf10fb1e3ac39c1c8e416beac394d6565379",
+      "category": "fix",
+      "severity": "high",
+      "action": "review",
+      "headline": {
+        "en": "HTTP Basic sessions keep the secure cookie name end to end",
+        "fr": "Les sessions HTTP Basic conservent le nom du cookie sécurisé",
+        "zh": "HTTP Basic 会话端到端保留安全 Cookie 名称",
+        "ru": "Сессии HTTP Basic сохраняют имя защищённой cookie"
+      },
+      "what_changed": {
+        "en": "TRestServerAuthenticationHttpAbstract.RetrieveSession uses the request context’s cookie lookup. TRestClientAuthentication.ClientGetSessionKey ignores __Secure- only when matching the name and keeps it for subsequent requests.",
+        "fr": "TRestServerAuthenticationHttpAbstract.RetrieveSession utilise la recherche de cookies du contexte. TRestClientAuthentication.ClientGetSessionKey ignore __Secure- uniquement pour la comparaison et le conserve dans les requêtes suivantes.",
+        "zh": "TRestServerAuthenticationHttpAbstract.RetrieveSession 通过请求上下文查询 Cookie。TRestClientAuthentication.ClientGetSessionKey 仅在名称匹配时忽略 __Secure-，后续请求仍保留此前缀。",
+        "ru": "TRestServerAuthenticationHttpAbstract.RetrieveSession ищет cookie через контекст запроса. TRestClientAuthentication.ClientGetSessionKey пропускает __Secure- только при сравнении имени, сохраняя его для следующих запросов."
+      },
+      "impact": {
+        "en": "Delphi and FPC REST backends using rsoCookieSecure can keep HTTP Basic sessions authenticated with the expected cookie name. No application API signature changes here.",
+        "fr": "Les backends REST Delphi et FPC avec rsoCookieSecure peuvent maintenir les sessions HTTP Basic avec le nom de cookie attendu. Aucune signature d’API applicative ne change.",
+        "zh": "使用 rsoCookieSecure 的 Delphi 和 FPC REST 后端可使用预期的 Cookie 名称维持 HTTP Basic 会话认证。应用 API 签名未变。",
+        "ru": "Бэкенды REST на Delphi и FPC с rsoCookieSecure могут сохранять авторизацию HTTP Basic с ожидаемым именем cookie. Сигнатуры API не изменились."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.rest.client",
+        "mormot.rest.server",
+        "test.soa.core"
+      ],
+      "action_detail": {
+        "en": "Verify login and subsequent authenticated requests over HTTPS with your native client and any browser client.",
+        "fr": "Vérifiez la connexion et les requêtes authentifiées suivantes sur HTTPS, avec le client natif et, le cas échéant, le navigateur.",
+        "zh": "使用原生客户端及适用的浏览器客户端，验证 HTTPS 登录和后续认证请求。",
+        "ru": "Проверьте вход и последующие авторизованные запросы по HTTPS из нативного клиента и браузера."
+      }
+    },
+    {
+      "sha": "e437afb1d7ecd544db8df0d13e165222ce52d98b",
+      "category": "chore",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "LangCmp switches its sample server to direct writes",
+        "fr": "LangCmp active l’écriture directe dans son serveur d’exemple",
+        "zh": "LangCmp 示例服务器改用直接写入",
+        "ru": "Сервер примера LangCmp переходит на прямую запись"
+      },
+      "what_changed": {
+        "en": "LangCmp.dpr replaces hsoThreadSmooting with hsoWriteDirect in its server options.",
+        "fr": "LangCmp.dpr remplace hsoThreadSmooting par hsoWriteDirect dans ses options serveur.",
+        "zh": "LangCmp.dpr 在服务器选项中用 hsoWriteDirect 替换 hsoThreadSmooting。",
+        "ru": "LangCmp.dpr заменяет hsoThreadSmooting на hsoWriteDirect в настройках своего сервера."
+      },
+      "impact": {
+        "en": "This affects only the sample server’s settings, not framework defaults for deployed applications.",
+        "fr": "Seuls les réglages du serveur d’exemple changent, pas les valeurs par défaut du framework.",
+        "zh": "只影响示例服务器设置，不改变已部署应用的框架默认值。",
+        "ru": "Меняются только настройки примера, а не значения по умолчанию для приложений."
+      },
+      "confidence": "confirmed",
+      "units": []
+    },
+    {
+      "sha": "fd9e4e7b9d336868c4e37279b5a362aefc0031c1",
+      "category": "fix",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "The JSON stream fix detaches only writer-owned streams",
+        "fr": "La correction JSON ne détache que les flux appartenant au rédacteur",
+        "zh": "JSON 流修复只分离写入器拥有的流",
+        "ru": "Исправление JSON отдаёт только принадлежащий писателю поток"
+      },
+      "what_changed": {
+        "en": "TTextWriter.FlushAsStream now returns nil when the destination is not owned, correcting the reversed guard. Network tests cover small and large JSON, object serialization and replacement of a streamed response.",
+        "fr": "TTextWriter.FlushAsStream renvoie désormais nil pour une destination non possédée, corrigeant la condition inversée. Les tests réseau couvrent le JSON petit ou volumineux, les objets et le remplacement d’une réponse en flux.",
+        "zh": "TTextWriter.FlushAsStream 在不拥有目标时返回 nil，修正之前相反的条件。网络测试覆盖大小 JSON、对象序列化和流式响应替换。",
+        "ru": "TTextWriter.FlushAsStream возвращает nil, если поток не принадлежит писателю; обратная проверка исправлена. Сетевые тесты охватывают малый и большой JSON, объекты и замену потокового ответа."
+      },
+      "impact": {
+        "en": "Eligible Delphi and FPC HTTP responses can now take ownership of the promoted stream instead of falling back to contiguous text because of the reversed test.",
+        "fr": "Les réponses HTTP Delphi et FPC éligibles peuvent récupérer le flux promu au lieu de retomber sur le texte contigu à cause du test inversé.",
+        "zh": "符合条件的 Delphi 和 FPC HTTP 响应现在可接管提升后的流，不再因为条件写反而退回连续文本。",
+        "ru": "Подходящие HTTP-ответы Delphi и FPC теперь могут получить поток, а не возвращаться к сплошной строке из-за обратной проверки."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.text",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TTextWriter.FlushAsStream",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "ccb8a197f1f2a7ab825fb69d02b31ce534062cf8",
+      "category": "performance",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Large typed JSON responses gain a streaming path",
+        "fr": "Les grandes réponses JSON typées peuvent être envoyées en flux",
+        "zh": "大型类型化 JSON 响应新增流式路径",
+        "ru": "Крупные типизированные JSON-ответы получают потоковый путь"
+      },
+      "what_changed": {
+        "en": "THttpServerRequest.SetOutJson goes through SetOutTempJsonWriter, which tries to pass the promoted writer stream to SetOutStream. hsoNoStreamJson disables the attempt; THttpApiServer sets it. This commit’s ownership guard is corrected by the later test-and-fix commit.",
+        "fr": "THttpServerRequest.SetOutJson appelle SetOutTempJsonWriter, qui tente de transmettre le flux promu à SetOutStream. hsoNoStreamJson désactive cette tentative et THttpApiServer l’active. Un commit ultérieur corrige le contrôle de propriété du flux.",
+        "zh": "THttpServerRequest.SetOutJson 调用 SetOutTempJsonWriter，尝试将提升后的流交给 SetOutStream。hsoNoStreamJson 禁用该尝试，THttpApiServer 会设置它。后续提交修正流所有权检查。",
+        "ru": "THttpServerRequest.SetOutJson через SetOutTempJsonWriter пытается передать поток в SetOutStream. hsoNoStreamJson отключает попытку; THttpApiServer устанавливает этот флаг. Проверку владения исправляет следующий коммит."
+      },
+      "impact": {
+        "en": "At edition head, eligible Delphi and FPC HTTP responses can avoid a contiguous JSON body. WebSockets, in-process calls, requests accepting response compression, and Windows HTTP.sys keep the text path.",
+        "fr": "En fin d’édition, les réponses HTTP Delphi et FPC éligibles évitent un corps JSON contigu. WebSockets, appels internes au processus, requêtes acceptant la compression et HTTP.sys sous Windows gardent le chemin texte.",
+        "zh": "在本版最终提交，符合条件的 Delphi 和 FPC HTTP 响应可避免生成连续 JSON 体。WebSocket、进程内调用、接受响应压缩的请求及 Windows HTTP.sys 仍使用文本路径。",
+        "ru": "В итоговой ревизии подходящие HTTP-ответы Delphi и FPC обходятся без сплошного JSON. WebSockets, внутрипроцессные вызовы, запросы с поддержкой сжатия и Windows HTTP.sys сохраняют текстовый путь."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.text",
+        "mormot.net.server",
+        "mormot.net.server.win"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpServerRequest.SetOutJson",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "THttpServerRequest.SetOutTempJsonWriter",
+          "change": "added"
+        },
+        {
+          "symbol": "hsoNoStreamJson",
+          "change": "added"
+        },
+        {
+          "symbol": "hsoAuditLog",
+          "change": "behaviour-changed",
+          "note": {
+            "en": "Moved earlier in THttpServerOption, changing its ordinal and those of the intervening options.",
+            "fr": "Déplacé plus tôt dans THttpServerOption, ce qui change son ordinal et ceux des options intermédiaires.",
+            "zh": "在 THttpServerOption 中提前，改变其序号及中间选项的序号。",
+            "ru": "Перенесён ближе к началу THttpServerOption; его номер и номера промежуточных элементов изменились."
+          }
+        }
+      ]
+    },
+    {
+      "sha": "b37cc3781048e7ea9585166b84306b25f155f1f5",
+      "category": "feature",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Text writers can hand a finished stream to the caller",
+        "fr": "Le rédacteur texte peut céder son flux final à l’appelant",
+        "zh": "文本写入器可将完成的流交给调用方",
+        "ru": "Текстовый писатель может передать готовый поток вызывающему коду"
+      },
+      "what_changed": {
+        "en": "TTextWriter.FlushAsStream calls FlushFinal and detaches the stream it returns. A later commit in this edition limits detachment to writer-owned streams.",
+        "fr": "TTextWriter.FlushAsStream appelle FlushFinal et détache le flux renvoyé. Un commit ultérieur de cette édition limite le détachement aux flux possédés par le rédacteur.",
+        "zh": "TTextWriter.FlushAsStream 调用 FlushFinal 并分离返回的流。本版后续提交将分离限制为写入器拥有的流。",
+        "ru": "TTextWriter.FlushAsStream вызывает FlushFinal и отсоединяет возвращаемый поток. Позднее в этом выпуске отсоединение ограничено потоками, которыми владеет писатель."
+      },
+      "impact": {
+        "en": "Delphi and FPC code can hand off an owned stream without requiring a text result. The recipient must free any returned stream.",
+        "fr": "Le code Delphi et FPC peut récupérer un flux possédé sans demander un résultat texte. Le destinataire doit libérer le flux renvoyé.",
+        "zh": "Delphi 和 FPC 代码无需获取文本结果即可接管拥有的流；接收方须释放返回的流。",
+        "ru": "Код Delphi и FPC может принять поток без преобразования в текст. Получатель должен освободить возвращённый поток."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.text"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TTextWriter.FlushAsStream",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "5181367b3906c2acee4d09dc0e0ecda5372c0dfe",
+      "category": "performance",
+      "severity": "medium",
+      "action": "none",
+      "headline": {
+        "en": "Growing text writers can switch to buffered streams",
+        "fr": "Les rédacteurs texte volumineux peuvent basculer vers des flux tamponnés",
+        "zh": "文本写入器增长时可切换到缓冲流",
+        "ru": "Растущий текстовый писатель может перейти на буферизованный поток"
+      },
+      "what_changed": {
+        "en": "TTextWriter.WriteToStream promotes a RawUtf8 destination once it holds at least 128 KiB and a write is at least 4 KiB. SetText and CancelAll can restore the string-backed mode.",
+        "fr": "TTextWriter.WriteToStream convertit la destination RawUtf8 dès qu’elle contient au moins 128 Kio et que l’écriture atteint 4 Kio. SetText et CancelAll peuvent rétablir le mode chaîne.",
+        "zh": "当 RawUtf8 目标至少有 128 KiB 且本次写入至少 4 KiB 时，TTextWriter.WriteToStream 将其提升为流。SetText 和 CancelAll 可恢复字符串模式。",
+        "ru": "TTextWriter.WriteToStream переводит RawUtf8 в поток при накоплении не менее 128 КиБ и записи не менее 4 КиБ. SetText и CancelAll могут восстановить строковый режим."
+      },
+      "impact": {
+        "en": "Large Delphi and FPC serialization workloads can use segmented storage while writing and still request a RawUtf8 result where needed.",
+        "fr": "Les grosses sérialisations Delphi et FPC peuvent écrire dans plusieurs tampons tout en demandant un résultat RawUtf8 si nécessaire.",
+        "zh": "Delphi 和 FPC 的大型序列化可在写入时分段存储，仍可按需取得 RawUtf8 结果。",
+        "ru": "При крупной сериализации Delphi и FPC запись может идти в отдельные буферы, а при необходимости результат выдаётся как RawUtf8."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.base",
+        "mormot.core.text"
+      ]
+    },
+    {
+      "sha": "4574b28417a52ae0c972534e5ce1101f728dcd0e",
+      "category": "tests",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "Networking fixtures construct exact bytes on FPC",
+        "fr": "Les fixtures réseau construisent les octets exacts sous FPC",
+        "zh": "网络测试数据在 FPC 上构造精确字节",
+        "ru": "Сетевые тесты задают точные байты в FPC"
+      },
+      "what_changed": {
+        "en": "test.net.proto uses HexToBin for binary fixtures. StreamToRawByteString also checks the stream’s Size without materializing DataString first.",
+        "fr": "test.net.proto utilise HexToBin pour les fixtures binaires. StreamToRawByteString consulte aussi Size sans matérialiser d’abord DataString.",
+        "zh": "test.net.proto 使用 HexToBin 构造二进制测试数据。StreamToRawByteString 检查 Size 时不再先展开 DataString。",
+        "ru": "test.net.proto использует HexToBin для двоичных данных. StreamToRawByteString также проверяет Size без предварительной сборки DataString."
+      },
+      "impact": {
+        "en": "Fixtures no longer depend on FPC string concatenation for binary bytes; existing application call sites need no changes.",
+        "fr": "Les fixtures ne dépendent plus de la concaténation FPC pour les octets binaires ; aucun appel applicatif n’est à modifier.",
+        "zh": "二进制测试字节不再依赖 FPC 字符串拼接；应用调用点无需修改。",
+        "ru": "Двоичные данные тестов больше не зависят от конкатенации строк FPC; вызовы в приложениях менять не нужно."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.buffers",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ]
+    },
+    {
+      "sha": "a085ec8ebcc99d4a175816fd5dd615ed7e0e1e48",
+      "category": "performance",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Raw byte streams buffer large sequential writes in segments",
+        "fr": "Les flux d’octets tamponnent les grandes écritures séquentielles par segments",
+        "zh": "原始字节流分段缓冲大型顺序写入",
+        "ru": "Потоки байтов буферизуют крупные последовательные записи частями"
+      },
+      "what_changed": {
+        "en": "TRawByteStringStream appends separate buffers for writes of at least 4 KiB once it holds at least 128 KiB. DataString can compact these buffers; GetAsText may transfer and clear unique storage on a read from offset zero.",
+        "fr": "TRawByteStringStream ajoute des tampons séparés pour les écritures d’au moins 4 Kio dès 128 Kio accumulés. DataString peut les regrouper ; GetAsText peut transférer et vider le stockage exclusif depuis l’offset zéro.",
+        "zh": "累计至少 128 KiB 后，TRawByteStringStream 对至少 4 KiB 的写入附加独立缓冲区。DataString 可合并缓冲区；从偏移零读取时，GetAsText 可能转移并清空独占存储。",
+        "ru": "TRawByteStringStream добавляет отдельные буферы для записей от 4 КиБ после накопления 128 КиБ. DataString может объединить их; GetAsText при чтении с нулевого смещения может передать и очистить буфер без других владельцев."
+      },
+      "impact": {
+        "en": "Delphi and FPC writers can avoid repeatedly growing one large allocation. Code that calls GetAsText and then reuses the stream should check that it does not depend on the old contents remaining.",
+        "fr": "Les rédacteurs Delphi et FPC évitent de réagrandir sans cesse une grosse allocation. Si le code réutilise le flux après GetAsText, vérifiez qu’il ne dépend pas du maintien des anciennes données.",
+        "zh": "Delphi 和 FPC 写入器可避免反复扩大单一大块分配。调用 GetAsText 后重用流的代码，应确认不依赖原数据仍在。",
+        "ru": "Писатели Delphi и FPC могут реже расширять один большой блок памяти. При повторном использовании потока после GetAsText проверьте, что код не зависит от сохранения прежних данных."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.base"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TRawByteStringStream.GetAsText",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TRawByteStringStream.DataString",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "2d50e4aa6803ba07c18ee67d56856d7314dd52f7",
+      "category": "chore",
+      "severity": "low",
+      "action": "none",
+      "headline": {
+        "en": "The TechEmpower sample binds its updates as integer arrays",
+        "fr": "L’exemple TechEmpower lie ses mises à jour comme tableaux d’entiers",
+        "zh": "TechEmpower 示例将更新参数绑定为整数数组",
+        "ru": "Пример TechEmpower привязывает параметры как массивы целых чисел"
+      },
+      "what_changed": {
+        "en": "TRawAsyncServer.rawupdates calls BindArrayInt for both TInt64DynArray parameters to the prepared update.",
+        "fr": "TRawAsyncServer.rawupdates appelle BindArrayInt pour les deux paramètres TInt64DynArray de la mise à jour préparée.",
+        "zh": "TRawAsyncServer.rawupdates 对预编译更新的两个 TInt64DynArray 参数调用 BindArrayInt。",
+        "ru": "TRawAsyncServer.rawupdates вызывает BindArrayInt для обоих параметров TInt64DynArray подготовленного обновления."
+      },
+      "impact": {
+        "en": "This adjusts the benchmark sample’s binding only; it does not change framework database APIs.",
+        "fr": "Seule la liaison dans le benchmark change ; les API de base de données du framework restent identiques.",
+        "zh": "只调整基准示例的绑定方式，不改变框架数据库 API。",
+        "ru": "Меняется только привязка в тестовом примере; API баз данных остаётся прежним."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "raw"
+      ]
+    },
+    {
+      "sha": "5dffcaff9847e573dbd6bb01d553cdd0eff8ce89",
+      "category": "fix",
+      "severity": "medium",
+      "action": "review",
+      "headline": {
+        "en": "Mustache renders missing fields as empty without a matching helper",
+        "fr": "Mustache rend les champs manquants vides sans auxiliaire correspondant",
+        "zh": "Mustache 在没有匹配辅助函数时将缺失字段渲染为空",
+        "ru": "Mustache оставляет пропущенное поле пустым без подходящего помощника"
+      },
+      "what_changed": {
+        "en": "TSynMustacheContextData.AppendValue initializes its temporary variant to varEmpty before trying a helper for a missing field. A regression test renders missing tags inside a list.",
+        "fr": "TSynMustacheContextData.AppendValue initialise son variant temporaire à varEmpty avant de chercher un auxiliaire pour un champ absent. Un test couvre les balises manquantes dans une liste.",
+        "zh": "TSynMustacheContextData.AppendValue 在尝试为缺失字段查找辅助函数前将临时变体设为 varEmpty；回归测试覆盖列表中的缺失标签。",
+        "ru": "TSynMustacheContextData.AppendValue инициализирует временный вариант значением varEmpty перед поиском помощника отсутствующего поля. Тест проверяет пропущенные теги внутри списка."
+      },
+      "impact": {
+        "en": "Delphi and FPC backends using RenderData can render templates with omitted fields as empty output for those tags, without a template or API change.",
+        "fr": "Dans les backends Delphi et FPC utilisant RenderData, les balises de champs absents peuvent rester vides, sans modification du modèle ni de l’API.",
+        "zh": "使用 RenderData 的 Delphi 和 FPC 后端可将缺失字段的标签渲染为空，无需修改模板或 API。",
+        "ru": "Бэкенды Delphi и FPC с RenderData могут оставлять теги отсутствующих полей пустыми без изменений шаблона или API."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.mustache",
+        "test.core.data"
+      ]
+    },
+    {
+      "sha": "337feab60b8fa04c84fe52d825b67810da2c6209",
+      "category": "fix",
+      "severity": "high",
+      "action": "review",
+      "headline": {
+        "en": "ORM cache invalidation handles a cache emptied mid-batch",
+        "fr": "L’invalidation ORM gère un cache qui se vide pendant un lot",
+        "zh": "ORM 缓存失效可处理批次期间缓存清空",
+        "ru": "Инвалидация ORM работает, если кэш опустел посреди пакета"
+      },
+      "what_changed": {
+        "en": "SortFind checks its bounds before reading an entry. The test removes the only cached row and then invalidates a second ID in the same FlushCacheEntries call.",
+        "fr": "SortFind vérifie les bornes avant de lire une entrée. Le test supprime l’unique ligne en cache puis invalide un second ID dans le même appel à FlushCacheEntries.",
+        "zh": "SortFind 在读取条目前检查边界。测试在同一次 FlushCacheEntries 调用中先移除唯一缓存行，再使第二个 ID 失效。",
+        "ru": "SortFind проверяет границы до чтения записи. Тест удаляет единственную кэшированную строку, а затем инвалидирует второй ID в том же вызове FlushCacheEntries."
+      },
+      "impact": {
+        "en": "Delphi and FPC ORM backends avoid reading past an empty cache in multi-ID invalidations; no public signature changes.",
+        "fr": "Les backends ORM Delphi et FPC évitent la lecture hors du cache vide lors d’une invalidation de plusieurs ID ; aucune signature publique ne change.",
+        "zh": "Delphi 和 FPC ORM 后端使多个 ID 失效时，不再越界读取空缓存；公共签名不变。",
+        "ru": "Бэкенды ORM на Delphi и FPC не читают за границами пустого кэша при инвалидации нескольких ID; публичные сигнатуры не меняются."
+      },
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.base",
+        "test.orm.core"
+      ]
+    }
+  ]
+}
