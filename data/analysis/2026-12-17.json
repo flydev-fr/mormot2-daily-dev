@@ -1,0 +1,1338 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-17",
+  "edition_title": {
+    "en": "JWT cache checks tighten as proxy APIs change",
+    "fr": "Le cache JWT est mieux contrôlé et les API proxy changent",
+    "zh": "JWT 缓存验证加强，代理 API 调整",
+    "ru": "Проверка кэша JWT усилена, API прокси меняются"
+  },
+  "intro": {
+    "en": "JWT verification now keeps cached decisions tied to their validation policy and requires a valid signature before accepting a token after a time-based rejection. Reverse proxy code moves route switches to an option set and exposes verified client certificate details through a new signature. Tracked ORM persistence and native SOA argument dispatch also get correctness fixes.",
+    "fr": "La vérification JWT lie les décisions en cache à leur politique et exige une signature valide avant d’accepter un jeton après un rejet temporel. Le proxy inverse regroupe les réglages de route et expose le certificat client vérifié via une nouvelle signature. La persistance ORM suivie et la répartition des arguments SOA sont aussi corrigées.",
+    "zh": "JWT 验证将缓存决策绑定到验证策略，并要求在时间校验拒绝后的接受前验证签名。反向代理将路由开关合并到选项集，通过新签名公开已验证客户端证书详情。追踪的 ORM 持久化和原生 SOA 参数分派也得到修复。",
+    "ru": "Проверка JWT привязывает решения кэша к политике и требует действительной подписи перед принятием токена после отказа по времени. Обратный прокси объединяет флаги маршрутов и предоставляет сведения о проверенном сертификате через новую сигнатуру. Также исправлены сохранение изменений ORM и передача аргументов SOA."
+  },
+  "tldr": {
+    "en": [
+      "JWT verification cache entries now respect policy changes and cannot substitute for signature verification after a temporal rejection.",
+      "Proxy Pascal callers must migrate route booleans and certificate access; the route loader still accepts recognized JSON booleans.",
+      "Tracked in-memory ORM tables retain pending writes across unique-field checks and mark fields changed by UpdateField.",
+      "Async shutdown releases remaining connections, and Apple ARM64 SOA dispatch corrects supported stack argument layout."
+    ],
+    "fr": [
+      "Le cache JWT respecte les changements de politique et ne remplace plus la vérification de signature après un rejet temporel.",
+      "Les appels Pascal doivent adapter les booléens de route et l’accès au certificat ; le chargeur accepte toujours les booléens JSON reconnus.",
+      "Les tables ORM en mémoire gardent les écritures en attente lors des contrôles d’unicité et suivent les champs modifiés par UpdateField.",
+      "L’arrêt asynchrone libère les connexions restantes, et SOA corrige l’agencement des arguments de pile pris en charge sous Apple ARM64."
+    ],
+    "zh": [
+      "JWT 验证缓存遵循策略变更，在时间校验拒绝后不能代替签名验证。",
+      "代理 Pascal 调用方须迁移路由布尔属性及证书访问；路由加载器仍接受已识别的 JSON 布尔键。",
+      "追踪的内存 ORM 表在唯一字段检查时保留待写入内容，并标记 UpdateField 修改的字段。",
+      "异步停机释放剩余连接，Apple ARM64 的 SOA 分派修正受支持栈参数的布局。"
+    ],
+    "ru": [
+      "Кэш JWT учитывает изменения политики и не заменяет проверку подписи после отказа по времени.",
+      "Код прокси на Pascal должен обновить флаги маршрутов и доступ к сертификату; известные булевы JSON-ключи читаются по-прежнему.",
+      "Отслеживаемые таблицы ORM в памяти сохраняют ожидающие записи при проверке уникальности и отмечают поля, изменённые UpdateField.",
+      "Асинхронная остановка освобождает оставшиеся соединения, а SOA на Apple ARM64 исправляет раскладку поддерживаемых аргументов стека."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Stage 2.4.18828, the edition head. No superseded_by records identify a later build. Prioritize JWT verifiers with caching enabled. Take the SChannel compile fix with the TLS API change and the duplicate import check with the unique index rebuild. Rebuild custom proxy/TLS code, then check tracked writes and Apple ARM64 service calls.",
+    "fr": "Validez la tête 2.4.18828 en préproduction. Aucun superseded_by n’indique de build ultérieur. Priorisez les vérificateurs JWT avec cache. Incluez le correctif SChannel avec l’API TLS et le rejet des doublons avec la reconstruction de l’index. Recompilez le code proxy/TLS personnalisé et vérifiez les écritures suivies et les appels Apple ARM64.",
+    "zh": "在预发布环境验证本版末尾的 2.4.18828。superseded_by 未记录后续版本。优先升级启用缓存的 JWT 验证器。TLS API 变更应连同 SChannel 编译修复采用，唯一索引重建应包含重复导入检查。重新编译自定义代理及 TLS 代码，并检查追踪写入与 Apple ARM64 服务调用。",
+    "ru": "Проверьте итоговую сборку 2.4.18828 перед развёртыванием. В superseded_by нет более поздней сборки. В первую очередь обновите проверку JWT с кэшем. Изменение TLS берите с исправлением SChannel, а перестроение уникального индекса — с проверкой дубликатов. Пересоберите свой код TLS и прокси, проверьте запись ORM и вызовы на Apple ARM64."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "JWT verification cache",
+        "fr": "Cache de vérification JWT",
+        "zh": "JWT 验证缓存",
+        "ru": "Кэш проверки JWT"
+      },
+      "summary": {
+        "en": "The verifier now keeps cached results tied to the policy and preserves signature validation across time-based rechecks.",
+        "fr": "Le vérificateur limite le cache à la politique en vigueur et maintient la vérification de signature lors des contrôles temporels.",
+        "zh": "验证器将缓存结果绑定到策略，并在时间条件复查时保留签名验证。",
+        "ru": "Проверка привязывает кэш к политике и сохраняет проверку подписи при повторной проверке времени。"
+      },
+      "shas": [
+        "5d6313ca2d45dc4516a558c2728dd608a6992624",
+        "9844294197c422fdecab673f833c72227f5bb369",
+        "92a34853f1b671f965d8dc41a95fece192b2218d"
+      ]
+    },
+    {
+      "title": {
+        "en": "Proxy and TLS source migration",
+        "fr": "Migration du code proxy et TLS",
+        "zh": "代理和 TLS 源码迁移",
+        "ru": "Миграция кода прокси и TLS"
+      },
+      "summary": {
+        "en": "Route switches move into an option set, and certificate methods expose a verified identity record.",
+        "fr": "Les réglages de route passent dans un ensemble d’options et les méthodes TLS exposent un enregistrement d’identité vérifiée.",
+        "zh": "路由开关改用选项集，证书方法公开已验证身份记录。",
+        "ru": "Флаги маршрутов объединяются в набор, методы TLS возвращают запись проверенной личности."
+      },
+      "shas": [
+        "ea230f814ce192ef846727962c5423a76de88463",
+        "831b977788407dd1083c3ba9b4b20106e3c6ee74",
+        "d3dcd5cb8a71ce53cb9085e8713d6aaaf37fd52b",
+        "0a897199a5c9033b05cf0b48e46d77f8fc45c905",
+        "b2ad972175655db9a72fd9b4bec70e99cd1529e2",
+        "d64b2857ab9a0d65ec37eeddb4184f84dc6dc999",
+        "77123d4a007e56a6a13298efc1d7efe2b11c7363"
+      ]
+    },
+    {
+      "title": {
+        "en": "Tracked ORM persistence",
+        "fr": "Persistance ORM suivie",
+        "zh": "ORM 追踪持久化",
+        "ru": "Сохранение изменений ORM"
+      },
+      "summary": {
+        "en": "Field updates mark the correct bit, and copies made for uniqueness checks now preserve pending work.",
+        "fr": "Les mises à jour marquent le bon bit et les copies pour contrôle d’unicité conservent les écritures en attente.",
+        "zh": "字段更新标记正确的位，为检查唯一性创建的副本保留待写入内容。",
+        "ru": "Обновления отмечают нужный бит, а копии для проверки уникальности сохраняют ожидающие операции."
+      },
+      "shas": [
+        "73f1c361a4f986c46dc4fa7472af3d76002dafb7",
+        "2c145f9c5458340608157374c52f3b84721a7c86",
+        "54f9a4c429c535322629b4b6040721ff8218169a"
+      ]
+    }
+  ],
+  "notes": {
+    "en": "This is a source review; Delphi and FPC runtime tests were not run for this edition.",
+    "fr": "Cette édition repose sur la lecture du code ; aucun test d’exécution Delphi ou FPC n’a été lancé.",
+    "zh": "本版基于源码审阅，未运行 Delphi 或 FPC 运行时测试。",
+    "ru": "Выпуск основан на чтении кода; тесты Delphi и FPC не запускались."
+  },
+  "entries": [
+    {
+      "sha": "f51d1a7202ef87a75eb50e3ea71d70c185aac805",
+      "headline": {
+        "en": "Mustache reuses direct RTTI property lookups",
+        "fr": "Mustache réutilise la résolution des propriétés RTTI directes",
+        "zh": "Mustache 复用直接 RTTI 属性查找",
+        "ru": "Mustache повторно использует прямой поиск свойств RTTI"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSynMustacheContextData.RenderList adds a direct-property path for eligible class arrays as well as record arrays and falls back for custom contexts and unsupported layouts.",
+        "fr": "TSynMustacheContextData.RenderList ajoute un chemin direct pour les tableaux de classes éligibles, en plus des enregistrements, et conserve le chemin général pour les contextes et structures non pris en charge.",
+        "zh": "TSynMustacheContextData.RenderList 将直接属性路径扩展到符合条件的类数组，并为自定义上下文和不支持的布局保留通用路径。",
+        "ru": "TSynMustacheContextData.RenderList добавляет прямой путь для подходящих массивов классов наряду с записями и сохраняет общий путь для нестандартных контекстов и структур."
+      },
+      "impact": {
+        "en": "Delphi and FPC templates can avoid repeated RTTI lookups on simple list sections; custom getters still use the general path.",
+        "fr": "Les modèles Delphi et FPC évitent des recherches RTTI répétées dans les listes simples ; les accesseurs personnalisés gardent le chemin général.",
+        "zh": "Delphi 和 FPC 的简单列表模板可避免重复 RTTI 查找；自定义 getter 仍走通用路径。",
+        "ru": "Простые списки Delphi и FPC обходятся без повторного поиска RTTI; нестандартные геттеры идут по общему пути."
+      },
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.mustache",
+        "mormot.core.rtti",
+        "test.core.data"
+      ],
+      "api_changes": [
+        {
+          "symbol": "rcfHasOffsetGetProperties",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "b2ad972175655db9a72fd9b4bec70e99cd1529e2",
+      "headline": {
+        "en": "SChannel certificate formatting compiles on modern Delphi",
+        "fr": "Le formatage SChannel compile sous Delphi récent",
+        "zh": "SChannel 证书格式化可在新版 Delphi 编译",
+        "ru": "Форматирование сертификатов SChannel компилируется в новом Delphi"
+      },
+      "category": "compat",
+      "severity": "high",
+      "what_changed": {
+        "en": "The SChannel FormatName helper explicitly uses mormot.core.os.security.CERT_NAME_BLOB rather than the Windows unit’s incompatible type.",
+        "fr": "L’auxiliaire SChannel FormatName utilise explicitement mormot.core.os.security.CERT_NAME_BLOB plutôt que le type incompatible de l’unité Windows.",
+        "zh": "SChannel 辅助函数 FormatName 显式使用 mormot.core.os.security.CERT_NAME_BLOB，不再解析为 Windows 单元中的不兼容类型。",
+        "ru": "Вспомогательная FormatName в SChannel явно использует mormot.core.os.security.CERT_NAME_BLOB вместо несовместимого типа модуля Windows."
+      },
+      "impact": {
+        "en": "This fixes the reported Delphi 13.2 Win32/Win64 build errors after the certificate API change; it is not an OpenSSL change.",
+        "fr": "Cela corrige l’erreur de compilation signalée sous Delphi 13.2 Win32/Win64 après le changement d’API certificat ; OpenSSL n’est pas concerné.",
+        "zh": "此提交修复证书 API 变更后报告的 Delphi 13.2 Win32/Win64 编译错误，不涉及 OpenSSL。",
+        "ru": "Это устраняет сообщённые ошибки сборки Delphi 13.2 Win32/Win64 после изменения API сертификата; OpenSSL не затронут."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.sock"
+      ]
+    },
+    {
+      "sha": "71e1159a0d58f39a71d469a9163e722d3992d5a0",
+      "headline": {
+        "en": "Unique lists reject duplicate items on import",
+        "fr": "Les listes uniques refusent les doublons à l’import",
+        "zh": "唯一列表导入时拒绝重复项",
+        "ru": "Уникальные списки отклоняют дубликаты при импорте"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TIListParent detects duplicates while rebuilding the index after JSON or binary import. It clears the list and returns false if duplicates are found.",
+        "fr": "TIListParent détecte les doublons lors de la reconstruction de l’index après import JSON ou binaire. En cas de doublon, il vide la liste et renvoie false.",
+        "zh": "TIListParent 在 JSON 或二进制导入后重建索引时检测重复；若发现重复，清空列表并返回 false。",
+        "ru": "TIListParent обнаруживает дубликаты при перестроении индекса после импорта JSON или двоичных данных, очищает список и возвращает false."
+      },
+      "impact": {
+        "en": "Delphi/FPC callers using loCreateUniqueIndex should check the import result and must not assume a failed import preserves the previous list.",
+        "fr": "Les appelants Delphi/FPC utilisant loCreateUniqueIndex doivent vérifier le résultat et ne pas supposer que la liste précédente survit à un échec.",
+        "zh": "使用 loCreateUniqueIndex 的 Delphi/FPC 调用方应检查导入结果，不应假定失败时保留旧列表。",
+        "ru": "Вызывающий код Delphi/FPC с loCreateUniqueIndex должен проверять результат и не рассчитывать на сохранение прежнего списка при сбое."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.collections",
+        "test.core.collections"
+      ],
+      "api_changes": [
+        {
+          "symbol": "IList.TryFromJson",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "IList.TryFromBinary",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "21ef6b43491ca86c4abc3d25b3725aa3be0d3031",
+      "headline": {
+        "en": "SOA tests cover a stack-bound floating-point aggregate",
+        "fr": "Les tests SOA couvrent un agrégat flottant sur la pile",
+        "zh": "SOA 测试覆盖栈上的浮点聚合参数",
+        "ru": "Тесты SOA проверяют агрегат с плавающей точкой на стеке"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "StackParameters checks IStackHfa allocation when integer registers are exhausted, outside the unsupported Apple ARM64 case.",
+        "fr": "StackParameters vérifie l’allocation de IStackHfa lorsque les registres entiers sont épuisés, hors du cas Apple ARM64 non pris en charge.",
+        "zh": "StackParameters 检查整数寄存器用尽时 IStackHfa 的分配，不包括不受支持的 Apple ARM64 情形。",
+        "ru": "StackParameters проверяет размещение IStackHfa при исчерпании целочисленных регистров, кроме неподдерживаемого случая Apple ARM64."
+      },
+      "impact": {
+        "en": "The test extends ABI coverage without modifying production dispatch or service contracts.",
+        "fr": "Le test étend la couverture ABI sans changer la répartition des appels ni les contrats de service.",
+        "zh": "测试扩展 ABI 覆盖，不改变生产调用分派或服务契约。",
+        "ru": "Тест расширяет покрытие ABI без изменения диспетчеризации и контрактов сервисов."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.soa.core"
+      ]
+    },
+    {
+      "sha": "54f9a4c429c535322629b4b6040721ff8218169a",
+      "headline": {
+        "en": "ORM tests inspect the contents of pending inserts",
+        "fr": "Les tests ORM vérifient le contenu des insertions en attente",
+        "zh": "ORM 测试检查待写入记录内容",
+        "ru": "Тесты ORM проверяют содержимое ожидающих вставок"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "StorageTrackChanges now verifies fields persisted after EngineUpdate and UpdateOne on rows awaiting insertion.",
+        "fr": "StorageTrackChanges vérifie les champs persistés après EngineUpdate et UpdateOne sur des lignes à insérer.",
+        "zh": "StorageTrackChanges 现在核对待插入行经 EngineUpdate 和 UpdateOne 后持久化的字段。",
+        "ru": "StorageTrackChanges проверяет поля, сохранённые после EngineUpdate и UpdateOne для строк, ожидающих вставки."
+      },
+      "impact": {
+        "en": "The additional assertions do not change ORM behavior in Delphi or FPC deployments.",
+        "fr": "Les assertions ne changent pas le comportement ORM des applications Delphi ou FPC.",
+        "zh": "新增断言不改变 Delphi 或 FPC 部署中的 ORM 行为。",
+        "ru": "Дополнительные проверки не меняют работу ORM в приложениях Delphi или FPC."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.orm.sqlite3"
+      ]
+    },
+    {
+      "sha": "92a34853f1b671f965d8dc41a95fece192b2218d",
+      "headline": {
+        "en": "JWT tests check that cached results respect validation policy",
+        "fr": "Les tests JWT vérifient que le cache respecte la politique de validation",
+        "zh": "JWT 测试检查缓存结果是否遵循验证策略",
+        "ru": "Тесты JWT проверяют соблюдение политики проверки кэшем"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "The JWT test suite adds checks for cached results across validation policy and time changes.",
+        "fr": "Les tests JWT ajoutent des contrôles du cache lors des changements de politique et de temps.",
+        "zh": "JWT 测试新增验证策略与时间变化时的缓存检查。",
+        "ru": "Тесты JWT добавляют проверки кэша при изменениях политики и времени."
+      },
+      "impact": {
+        "en": "This is test coverage for the verifier fixes; it does not change application behavior itself.",
+        "fr": "Ces tests couvrent les correctifs du vérificateur sans modifier le comportement applicatif.",
+        "zh": "这为验证器修复提供测试覆盖，本身不改变应用行为。",
+        "ru": "Тесты покрывают исправления проверки токенов, не меняя поведение приложений."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.core.crypt"
+      ]
+    },
+    {
+      "sha": "cf7bbd5b9af0b84ccd34d2cd0aec69701ea732c3",
+      "headline": {
+        "en": "JSON clients default to the path in the server address",
+        "fr": "Les clients JSON reprennent par défaut le chemin de l’adresse serveur",
+        "zh": "JSON 客户端默认继承服务器地址路径",
+        "ru": "JSON-клиент по умолчанию берёт путь из адреса сервера"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TJsonClient uses TUri.Root when aBaseUri is empty and adds a trailing delimiter. An explicit aBaseUri still takes precedence.",
+        "fr": "TJsonClient utilise TUri.Root si aBaseUri est vide et ajoute un séparateur final. Une valeur explicite de aBaseUri reste prioritaire.",
+        "zh": "aBaseUri 为空时，TJsonClient 使用 TUri.Root 并追加尾部分隔符。显式 aBaseUri 仍优先。",
+        "ru": "TJsonClient использует TUri.Root при пустом aBaseUri и добавляет конечный разделитель. Явный aBaseUri остаётся приоритетным."
+      },
+      "impact": {
+        "en": "Delphi/FPC clients configured with a server URL containing a path can now target that base path without a separate argument; query and fragment are excluded.",
+        "fr": "Les clients Delphi/FPC configurés avec une URL serveur contenant un chemin peuvent s’en servir sans argument séparé ; requête et fragment sont exclus.",
+        "zh": "使用含路径服务器 URL 的 Delphi/FPC 客户端无需额外参数即可访问该基本路径；不含查询和片段。",
+        "ru": "Клиенты Delphi/FPC с путём в адресе сервера используют его как базовый без отдельного аргумента; запрос и фрагмент исключены."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TJsonClient.Create",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "9844294197c422fdecab673f833c72227f5bb369",
+      "headline": {
+        "en": "JWT cache hits no longer replace authentication after a time rejection",
+        "fr": "Le cache JWT ne remplace plus l’authentification après un rejet temporel",
+        "zh": "JWT 时间校验被拒后，缓存不再替代身份验证",
+        "ru": "Кэш JWT больше не заменяет аутентификацию после отказа по времени"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "TJwtAbstract.Verify requires normal validation and signature verification before accepting a token previously rejected on time grounds.",
+        "fr": "TJwtAbstract.Verify exige la validation normale et la vérification de signature avant d’accepter un jeton précédemment rejeté pour une raison temporelle.",
+        "zh": "TJwtAbstract.Verify 在接受曾因时间条件被拒的令牌前，要求进行常规验证和签名校验。",
+        "ru": "TJwtAbstract.Verify требует обычной проверки и подтверждения подписи перед принятием токена, ранее отклонённого по времени."
+      },
+      "impact": {
+        "en": "Prioritize this fix for Delphi and FPC services that cache JWT verification results. Applications do not need a new verification API.",
+        "fr": "Priorisez ce correctif pour les services Delphi et FPC qui mettent en cache la vérification JWT. Aucune nouvelle API applicative n’est nécessaire.",
+        "zh": "缓存 JWT 验证结果的 Delphi 和 FPC 服务应优先采用该修复。应用无需更换验证 API。",
+        "ru": "Для сервисов Delphi и FPC с кэшем проверки JWT это приоритетное исправление. Новый API проверки не требуется."
+      },
+      "action": "upgrade-recommended",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.jwt"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TJwtAbstract.Verify",
+          "change": "behaviour-changed"
+        }
+      ],
+      "action_detail": {
+        "en": "Stage the edition head and run your existing JWT verification and expiry regression suite.",
+        "fr": "Validez la tête de l’édition avec votre suite de régression JWT, y compris les expirations.",
+        "zh": "验证本版末尾版本，运行现有 JWT 验证和到期回归测试。",
+        "ru": "Проверьте итоговую ревизию штатными регрессионными тестами JWT, включая истечение срока."
+      }
+    },
+    {
+      "sha": "5d6313ca2d45dc4516a558c2728dd608a6992624",
+      "headline": {
+        "en": "JWT cache entries respect the verifier’s current policy",
+        "fr": "Le cache JWT respecte la politique actuelle du vérificateur",
+        "zh": "JWT 缓存条目遵循验证器当前策略",
+        "ru": "Кэш JWT учитывает текущую политику проверки"
+      },
+      "category": "security",
+      "severity": "high",
+      "what_changed": {
+        "en": "TJwtAbstract.Verify limits cache reuse to matching ExcludedClaims. Changing Options or VerifyTimeToleranceSeconds clears the cache.",
+        "fr": "TJwtAbstract.Verify ne réutilise un résultat que si ExcludedClaims correspond. Changer Options ou VerifyTimeToleranceSeconds vide le cache.",
+        "zh": "TJwtAbstract.Verify 仅在 ExcludedClaims 匹配时复用缓存。更改 Options 或 VerifyTimeToleranceSeconds 会清空缓存。",
+        "ru": "TJwtAbstract.Verify использует кэш только при совпадении ExcludedClaims. Изменение Options или VerifyTimeToleranceSeconds очищает кэш."
+      },
+      "impact": {
+        "en": "Delphi and FPC JWT validators do not reuse cached decisions under a different validation policy; no signature changes are required.",
+        "fr": "Les vérificateurs JWT Delphi et FPC ne réutilisent pas une décision mise en cache sous une autre politique ; aucune signature ne change.",
+        "zh": "Delphi 和 FPC JWT 验证器不会在不同策略下复用缓存决策；无需改变签名。",
+        "ru": "Проверка JWT в Delphi и FPC не переиспользует решения другой политики; сигнатуры не меняются."
+      },
+      "action": "upgrade-recommended",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.crypt.jwt"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TJwtAbstract.Options",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TJwtAbstract.VerifyTimeToleranceSeconds",
+          "change": "behaviour-changed"
+        }
+      ],
+      "action_detail": {
+        "en": "Run the existing JWT verifier tests with caching enabled and confirm that changing validation settings clears stale results.",
+        "fr": "Exécutez les tests JWT avec cache et vérifiez que les changements de réglages effacent les anciens résultats.",
+        "zh": "启用缓存运行现有 JWT 验证器测试，确认更改验证设置会清除旧结果。",
+        "ru": "Запустите тесты JWT с кэшированием и проверьте сброс старых результатов при смене настроек."
+      }
+    },
+    {
+      "sha": "77123d4a007e56a6a13298efc1d7efe2b11c7363",
+      "headline": {
+        "en": "Async servers no longer offer an untracked connection mode",
+        "fr": "Les serveurs asynchrones retirent le mode sans suivi des connexions",
+        "zh": "异步服务器移除不追踪连接的模式",
+        "ru": "Асинхронный сервер убирает режим без учёта соединений"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "mormot.net.async removes acoNoConnectionTrack and reworks ownership so shutdown releases remaining connections, while short-lived HTTP requests can still defer registration.",
+        "fr": "mormot.net.async retire acoNoConnectionTrack et revoit la propriété des connexions pour les libérer à l’arrêt, tout en différant encore l’inscription des requêtes HTTP courtes.",
+        "zh": "mormot.net.async 移除 acoNoConnectionTrack 并调整连接所有权，确保停机释放剩余连接；短期 HTTP 请求仍可延迟登记。",
+        "ru": "mormot.net.async удаляет acoNoConnectionTrack и меняет владение соединениями для их освобождения при остановке; регистрацию кратких HTTP-запросов по-прежнему можно отложить."
+      },
+      "impact": {
+        "en": "Delphi and FPC code naming the old option must change before recompiling. The cleanup matters especially to Windows IOCP servers.",
+        "fr": "Le code Delphi et FPC qui nomme l’ancienne option doit être modifié avant recompilation. Le nettoyage concerne surtout Windows IOCP.",
+        "zh": "引用旧选项的 Delphi 和 FPC 代码必须修改后再编译。清理尤其影响 Windows IOCP 服务器。",
+        "ru": "Код Delphi и FPC со старым флагом нужно исправить перед сборкой. Очистка особенно важна для серверов Windows IOCP."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "acoNoConnectionTrack",
+          "change": "removed"
+        }
+      ],
+      "action_detail": {
+        "en": "Remove acoNoConnectionTrack from async option sets and retest shutdown with active connections.",
+        "fr": "Retirez acoNoConnectionTrack des ensembles d’options et retestez l’arrêt avec des connexions actives.",
+        "zh": "从异步选项集中移除 acoNoConnectionTrack，重新测试存在活动连接时的停机。",
+        "ru": "Удалите acoNoConnectionTrack из набора опций и повторно проверьте остановку с активными соединениями."
+      }
+    },
+    {
+      "sha": "bf51968f4862d197727495dcf264783830fbb0d8",
+      "headline": {
+        "en": "Proxy tests create temporary files per case",
+        "fr": "Les tests proxy créent un fichier temporaire par cas",
+        "zh": "代理测试为每个用例创建临时文件",
+        "ru": "Тесты прокси создают отдельный временный файл для каждого случая"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "DoHttpProxyServer creates and deletes separate temporary files instead of repeatedly using the same path.",
+        "fr": "DoHttpProxyServer crée et supprime des fichiers temporaires distincts au lieu de réutiliser le même chemin.",
+        "zh": "DoHttpProxyServer 分别创建和删除临时文件，不再反复使用同一路径。",
+        "ru": "DoHttpProxyServer создаёт и удаляет отдельные временные файлы вместо повторного использования одного пути."
+      },
+      "impact": {
+        "en": "The change targets intermittent Windows test file access; deployed proxy behavior is unchanged.",
+        "fr": "Ce changement vise les accès intermittents aux fichiers de test sous Windows ; le proxy déployé ne change pas.",
+        "zh": "此变更针对 Windows 测试偶发文件访问问题，不改变生产代理行为。",
+        "ru": "Изменение касается нестабильного доступа к тестовым файлам Windows; рабочий прокси не меняется."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.net.proto"
+      ]
+    },
+    {
+      "sha": "693454b7e0da71fa904602ae2ae0ac8354a89a16",
+      "headline": {
+        "en": "Tests cover certificate names and proxy response headers",
+        "fr": "Les tests couvrent les noms de certificats et les en-têtes proxy",
+        "zh": "测试覆盖证书名称及代理响应标头",
+        "ru": "Тесты охватывают имена сертификатов и заголовки прокси"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "X.509 tests check attribute mappings and proxy tests check preservation of a distinct response header. The TLS fake implements the new method signature.",
+        "fr": "Les tests X.509 vérifient les correspondances d’attributs et les tests proxy préservent un en-tête distinct. Le simulacre TLS adopte la nouvelle signature.",
+        "zh": "X.509 测试检查属性映射，代理测试检查不同名称的响应标头得以保留。TLS 测试替身实现新签名。",
+        "ru": "Тесты X.509 проверяют отображение атрибутов, тесты прокси — сохранение отдельного заголовка. Заглушка TLS реализует новую сигнатуру."
+      },
+      "impact": {
+        "en": "These changes update test expectations and doubles, not the deployed TLS or proxy implementation.",
+        "fr": "Ces changements ajustent les attentes et doubles de test, pas TLS ni le proxy déployés.",
+        "zh": "这些变更更新测试预期和替身，不影响部署中的 TLS 或代理实现。",
+        "ru": "Меняются ожидания и заглушки тестов, а не работа TLS или прокси."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.core.crypt",
+        "test.net.proto"
+      ]
+    },
+    {
+      "sha": "de0c8b5735c8ad39c70ad6868d885be2acfb16f0",
+      "headline": {
+        "en": "WAPT examples adopt the new certificate record",
+        "fr": "Les exemples WAPT adoptent le nouveau certificat structuré",
+        "zh": "WAPT 示例采用新的证书记录",
+        "ru": "Примеры WAPT переходят на новую запись сертификата"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "The WAPT sample reads Subject and Der from TNetTlsClientCertificate and its guide documents TLS template variables.",
+        "fr": "L’exemple WAPT lit Subject et Der dans TNetTlsClientCertificate ; son guide documente les variables TLS.",
+        "zh": "WAPT 示例从 TNetTlsClientCertificate 读取 Subject 和 Der，指南记录了 TLS 模板变量。",
+        "ru": "Пример WAPT читает Subject и Der из TNetTlsClientCertificate, а руководство описывает переменные TLS."
+      },
+      "impact": {
+        "en": "This updates the sample and documentation, not the framework’s generic TLS contract.",
+        "fr": "Cela met à jour l’exemple et le guide, pas le contrat TLS générique.",
+        "zh": "这更新示例与文档，不改变框架通用 TLS 契约。",
+        "ru": "Обновлены пример и руководство, а не общий контракт TLS."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy"
+      ]
+    },
+    {
+      "sha": "4db2a2d677158351690b3df30cfa92e1804ab4b3",
+      "headline": {
+        "en": "Legacy Delphi can compile boolean set extraction",
+        "fr": "L’extraction d’options booléennes compile sous les anciens Delphi",
+        "zh": "旧版 Delphi 可编译布尔选项提取代码",
+        "ru": "Извлечение булевых опций компилируется в старых Delphi"
+      },
+      "category": "compat",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDocVariantData.GetSetFromBooleans changes its loop counter from i to j, addressing the reported Delphi 7/2007 compilation issue.",
+        "fr": "TDocVariantData.GetSetFromBooleans remplace le compteur i par j pour corriger la compilation signalée sous Delphi 7/2007.",
+        "zh": "TDocVariantData.GetSetFromBooleans 将循环计数器从 i 改为 j，修复报告的 Delphi 7/2007 编译问题。",
+        "ru": "TDocVariantData.GetSetFromBooleans заменяет счётчик i на j, устраняя сообщённую ошибку компиляции Delphi 7/2007."
+      },
+      "impact": {
+        "en": "No API or extraction behavior changes; the change is for legacy Delphi compiler compatibility.",
+        "fr": "L’API et l’extraction restent identiques ; seul le compilateur Delphi ancien est concerné.",
+        "zh": "API 和提取行为不变；仅为旧 Delphi 编译器兼容。",
+        "ru": "API и логика извлечения не меняются; правка нужна старым компиляторам Delphi."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.variants"
+      ]
+    },
+    {
+      "sha": "0a897199a5c9033b05cf0b48e46d77f8fc45c905",
+      "headline": {
+        "en": "Proxy templates can use verified TLS client identity",
+        "fr": "Les modèles proxy accèdent à l’identité TLS client vérifiée",
+        "zh": "代理模板可使用已验证 TLS 客户端身份",
+        "ru": "Шаблоны прокси могут использовать проверенную личность TLS-клиента"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "Proxy templates gain ssl_client variables for verification, subject, issuer, fingerprint and serial. THttpAsyncServerConnection.VerifiedClientCertificate now returns a boolean and optionally fills TNetTlsClientCertificate.",
+        "fr": "Les modèles proxy gagnent des variables ssl_client pour la vérification, le sujet, l’émetteur, l’empreinte et le numéro de série. THttpAsyncServerConnection.VerifiedClientCertificate renvoie un booléen et remplit facultativement TNetTlsClientCertificate.",
+        "zh": "代理模板新增 ssl_client 变量，提供验证状态、主题、颁发者、指纹和序列号。THttpAsyncServerConnection.VerifiedClientCertificate 改为返回布尔值并可填充 TNetTlsClientCertificate。",
+        "ru": "Шаблоны прокси получают переменные ssl_client для проверки, субъекта, издателя, отпечатка и номера. THttpAsyncServerConnection.VerifiedClientCertificate возвращает boolean и может заполнить TNetTlsClientCertificate."
+      },
+      "impact": {
+        "en": "Delphi/FPC reverse proxies can map verified identity to upstream request headers. Existing Pascal callers of the connection helper must adapt.",
+        "fr": "Les proxys Delphi/FPC peuvent transmettre l’identité vérifiée via des en-têtes de requête ; les appels Pascal à la méthode de connexion doivent être adaptés.",
+        "zh": "Delphi/FPC 反向代理可将验证后的身份映射到上游请求标头；现有 Pascal 连接辅助方法调用须适配。",
+        "ru": "Прокси Delphi/FPC могут передавать проверенную личность в заголовках запроса. Вызовы Pascal к методу соединения нужно адаптировать."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncServerConnection.VerifiedClientCertificate",
+          "change": "signature-changed"
+        }
+      ],
+      "action_detail": {
+        "en": "Replace the old DER return with a boolean test and read Cert.Der or Cert.Subject from the output record.",
+        "fr": "Remplacez l’ancien retour DER par un test booléen et lisez Cert.Der ou Cert.Subject dans l’enregistrement de sortie.",
+        "zh": "将原 DER 返回值改为布尔检查，从输出记录读取 Cert.Der 或 Cert.Subject。",
+        "ru": "Замените получение DER проверкой boolean и читайте Cert.Der или Cert.Subject из выходной записи."
+      }
+    },
+    {
+      "sha": "d3dcd5cb8a71ce53cb9085e8713d6aaaf37fd52b",
+      "headline": {
+        "en": "TLS providers return verified certificate details as a record",
+        "fr": "Les fournisseurs TLS renvoient le certificat vérifié sous forme structurée",
+        "zh": "TLS 提供程序以记录返回已验证证书详情",
+        "ru": "Провайдеры TLS возвращают сведения о сертификате записью"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "INetTls.VerifiedClientCertificate takes a PNetTlsClientCertificate and returns a boolean. OpenSSL and SChannel provide DER, subject, issuer and serial in the record.",
+        "fr": "INetTls.VerifiedClientCertificate prend un PNetTlsClientCertificate et renvoie un booléen. OpenSSL et SChannel fournissent le DER, le sujet, l’émetteur et le numéro de série.",
+        "zh": "INetTls.VerifiedClientCertificate 接受 PNetTlsClientCertificate 并返回布尔值。OpenSSL 和 SChannel 在记录中提供 DER、主题、颁发者和序列号。",
+        "ru": "INetTls.VerifiedClientCertificate принимает PNetTlsClientCertificate и возвращает boolean. OpenSSL и SChannel помещают DER, субъект, издателя и номер в запись."
+      },
+      "impact": {
+        "en": "Custom Delphi/FPC TLS providers and direct callers must adapt. Use the same-day Delphi SChannel follow-up if building with modern Delphi on Windows.",
+        "fr": "Les fournisseurs TLS personnalisés Delphi/FPC et les appels directs doivent s’adapter. Sous Delphi récent sur Windows, incluez le correctif SChannel du même jour.",
+        "zh": "自定义 Delphi/FPC TLS 提供程序及直接调用方须适配。在 Windows 使用新版 Delphi 构建时请包含当天后续的 SChannel 修复。",
+        "ru": "Собственные провайдеры TLS Delphi/FPC и прямые вызовы требуют обновления. Для нового Delphi под Windows возьмите последующее исправление SChannel."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.lib.openssl11",
+        "mormot.net.sock"
+      ],
+      "api_changes": [
+        {
+          "symbol": "INetTls.VerifiedClientCertificate",
+          "change": "signature-changed"
+        },
+        {
+          "symbol": "TNetTlsClientCertificate",
+          "change": "added"
+        },
+        {
+          "symbol": "PNetTlsClientCertificate",
+          "change": "added"
+        }
+      ],
+      "action_detail": {
+        "en": "Update INetTls implementations and callers to the boolean result and optional output record pointer (pass nil when details are not needed).",
+        "fr": "Adaptez les implémentations et appels INetTls au retour booléen et au pointeur de sortie (nil si les détails sont inutiles).",
+        "zh": "更新 INetTls 实现及调用以使用布尔结果和输出记录指针；不需要详情时传 nil。",
+        "ru": "Обновите реализации и вызовы INetTls для boolean и указателя на выходную запись; без деталей передавайте nil."
+      }
+    },
+    {
+      "sha": "c2fc94dc24657422e698b7dabdc0e4c44db664dd",
+      "headline": {
+        "en": "Distinguished-name formatting moves into the OS security unit",
+        "fr": "Le formatage des noms distinctifs passe dans l’unité de sécurité OS",
+        "zh": "可分辨名称格式化移至 OS 安全单元",
+        "ru": "Форматирование отличительных имён переезжает в модуль безопасности ОС"
+      },
+      "category": "breaking",
+      "severity": "medium",
+      "what_changed": {
+        "en": "XNameRfc4514 and XNameAsRfc2253 move from mormot.crypt.x509 into mormot.core.os.security, which also exposes AsnSerialToHex.",
+        "fr": "XNameRfc4514 et XNameAsRfc2253 passent de mormot.crypt.x509 à mormot.core.os.security, qui expose aussi AsnSerialToHex.",
+        "zh": "XNameRfc4514 和 XNameAsRfc2253 从 mormot.crypt.x509 移到 mormot.core.os.security，后者也公开 AsnSerialToHex。",
+        "ru": "XNameRfc4514 и XNameAsRfc2253 переезжают из mormot.crypt.x509 в mormot.core.os.security, где также доступна AsnSerialToHex."
+      },
+      "impact": {
+        "en": "Delphi and FPC code importing the name helpers only from the old unit needs to add their new unit.",
+        "fr": "Le code Delphi et FPC qui importe ces fonctions uniquement depuis l’ancienne unité doit ajouter la nouvelle.",
+        "zh": "仅从旧单元导入名称辅助函数的 Delphi 和 FPC 代码需要添加新单元。",
+        "ru": "Коду Delphi и FPC, импортирующему функции только из старого модуля, нужно добавить новый."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.os.security",
+        "mormot.core.search",
+        "mormot.crypt.core",
+        "mormot.crypt.x509"
+      ],
+      "api_changes": [
+        {
+          "symbol": "AsnSerialToHex",
+          "change": "added"
+        },
+        {
+          "symbol": "AsnNameAttributeIndex",
+          "change": "added"
+        }
+      ],
+      "action_detail": {
+        "en": "Search for XNameRfc4514 and XNameAsRfc2253 and add mormot.core.os.security to the corresponding uses clauses.",
+        "fr": "Cherchez XNameRfc4514 et XNameAsRfc2253 et ajoutez mormot.core.os.security aux clauses uses concernées.",
+        "zh": "搜索 XNameRfc4514 和 XNameAsRfc2253，并在相关 uses 子句中加入 mormot.core.os.security。",
+        "ru": "Найдите XNameRfc4514 и XNameAsRfc2253 и добавьте mormot.core.os.security в соответствующие uses."
+      }
+    },
+    {
+      "sha": "e8b3ed6ea5918e64a3a96788b813679d04377364",
+      "headline": {
+        "en": "Core units gain a low-level UTF-8 validation hook",
+        "fr": "Les unités de base gagnent un point d’accès à la validation UTF-8",
+        "zh": "核心单元新增底层 UTF-8 验证入口",
+        "ru": "Базовые модули получают низкоуровневый хук проверки UTF-8"
+      },
+      "category": "feature",
+      "severity": "low",
+      "what_changed": {
+        "en": "mormot.core.os declares DoValidUtf8, and mormot.core.unicode assigns it to IsValidUtf8Pas at initialization.",
+        "fr": "mormot.core.os déclare DoValidUtf8 et mormot.core.unicode le relie à IsValidUtf8Pas à l’initialisation.",
+        "zh": "mormot.core.os 声明 DoValidUtf8；mormot.core.unicode 初始化时将其指向 IsValidUtf8Pas。",
+        "ru": "mormot.core.os объявляет DoValidUtf8, а mormot.core.unicode при инициализации назначает IsValidUtf8Pas."
+      },
+      "impact": {
+        "en": "The hook lets low-level code call the validator indirectly; Delphi and FPC application call sites need no changes.",
+        "fr": "Ce relais permet d’appeler le validateur indirectement ; les appels applicatifs Delphi et FPC restent inchangés.",
+        "zh": "该入口允许底层代码间接调用验证器；Delphi 和 FPC 应用调用无需改变。",
+        "ru": "Хук позволяет косвенно вызвать проверку; вызовы приложений Delphi и FPC менять не нужно."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.os",
+        "mormot.core.unicode"
+      ],
+      "api_changes": [
+        {
+          "symbol": "DoValidUtf8",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "1ee10bb85b689da9cbc2bee46e3afc922c7409a6",
+      "headline": {
+        "en": "Core and proxy code spell out RTTI registration",
+        "fr": "Le code cœur et proxy explicite l’inscription RTTI",
+        "zh": "核心和代理代码显式调用 RTTI 注册",
+        "ru": "В коде ядра и прокси регистрация RTTI названа явно"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "The set parser and proxy settings use Rtti.RegisterType instead of the Rtti indexed shortcut.",
+        "fr": "L’analyseur d’ensembles et les réglages proxy appellent Rtti.RegisterType plutôt que le raccourci indexé Rtti.",
+        "zh": "集合解析器和代理设置使用 Rtti.RegisterType，替代 Rtti 索引简写。",
+        "ru": "Парсер множеств и настройки прокси используют Rtti.RegisterType вместо индексного сокращения Rtti."
+      },
+      "impact": {
+        "en": "This clarifies source navigation and does not change application configuration or behavior.",
+        "fr": "Cela facilite la navigation dans le source sans changer la configuration ni le comportement applicatif.",
+        "zh": "这便于源码导航，不改变应用配置或行为。",
+        "ru": "Это упрощает навигацию по коду без изменения конфигурации и поведения приложений."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.variants",
+        "mormot.net.proxy",
+        "test.core.data"
+      ]
+    },
+    {
+      "sha": "e5c2843f26d11094d10e3831c05fde1ff3aa2464",
+      "headline": {
+        "en": "Test output and the failure summary use separate colors",
+        "fr": "Les sorties de test et le bilan d’échec utilisent des couleurs distinctes",
+        "zh": "测试输出与失败摘要使用独立颜色",
+        "ru": "Вывод теста и сводка об ошибках окрашиваются отдельно"
+      },
+      "category": "chore",
+      "severity": "low",
+      "what_changed": {
+        "en": "TSynTests.Run prints pending console output before choosing the color for the assertion summary.",
+        "fr": "TSynTests.Run affiche la sortie en attente avant de choisir la couleur du bilan des assertions.",
+        "zh": "TSynTests.Run 在为断言摘要选择颜色前输出待显示的控制台内容。",
+        "ru": "TSynTests.Run печатает накопленный вывод перед выбором цвета для сводки проверок."
+      },
+      "impact": {
+        "en": "Only the test runner’s presentation changes; services and their interfaces are unaffected.",
+        "fr": "Seule la présentation du lanceur de tests change ; les services et interfaces sont inchangés.",
+        "zh": "仅改变测试运行器的显示，服务及接口不受影响。",
+        "ru": "Меняется только оформление тестового вывода; сервисы и интерфейсы не затронуты."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.test"
+      ]
+    },
+    {
+      "sha": "831b977788407dd1083c3ba9b4b20106e3c6ee74",
+      "headline": {
+        "en": "Proxy routes consolidate Pascal switches into one option set",
+        "fr": "Les routes proxy regroupent les options Pascal dans un seul ensemble",
+        "zh": "代理路由将 Pascal 开关合并到一个选项集",
+        "ru": "Маршруты прокси объединяют флаги Pascal в один набор"
+      },
+      "category": "breaking",
+      "severity": "high",
+      "what_changed": {
+        "en": "THttpProxyUrlSettings removes nine standalone booleans in favor of THttpProxyUrlOptions flags. The JSON loader still maps recognized boolean keys; assigning Options replaces the set.",
+        "fr": "THttpProxyUrlSettings remplace neuf booléens par des indicateurs de THttpProxyUrlOptions. Le chargeur JSON conserve les clés booléennes reconnues ; affecter Options remplace l’ensemble.",
+        "zh": "THttpProxyUrlSettings 移除九个独立布尔属性，改用 THttpProxyUrlOptions 标志。JSON 加载器仍映射已知布尔键；赋值 Options 会替换整个集合。",
+        "ru": "THttpProxyUrlSettings заменяет девять отдельных булевых свойств флагами THttpProxyUrlOptions. Загрузчик JSON сохраняет разбор известных булевых ключей; присваивание Options заменяет набор."
+      },
+      "impact": {
+        "en": "Delphi/FPC code setting the removed route properties must migrate. Existing JSON booleans are still accepted through the route loader.",
+        "fr": "Le code Delphi/FPC qui renseigne les propriétés supprimées doit migrer. Le chargeur de routes accepte toujours les booléens JSON existants.",
+        "zh": "设置已移除路由属性的 Delphi/FPC 代码须迁移；路由加载器仍接受现有 JSON 布尔值。",
+        "ru": "Код Delphi/FPC, задающий удалённые свойства, нужно обновить. Загрузчик маршрутов по-прежнему принимает известные булевы JSON-ключи."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.UnsetOptions",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.Disabled",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.ReverseProxy",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.RewriteHost",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.ConnectionAffinity",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.RequireClientCertificate",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.AllowInsecureBasic",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.DisableWebSocket",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.RejectRange",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.SendRemoteIPResponseHeader",
+          "change": "removed"
+        }
+      ],
+      "action_detail": {
+        "en": "Replace Pascal boolean property writes with SetOptions or UnsetOptions using the corresponding hpo flag; read membership in Options.",
+        "fr": "Remplacez les affectations booléennes Pascal par SetOptions ou UnsetOptions avec le drapeau hpo correspondant et lisez son appartenance à Options.",
+        "zh": "将 Pascal 布尔属性赋值替换为对应 hpo 标志的 SetOptions 或 UnsetOptions；通过 Options 成员关系读取。",
+        "ru": "Замените запись булевых свойств Pascal на SetOptions или UnsetOptions с соответствующим флагом hpo; для чтения проверяйте его наличие в Options."
+      }
+    },
+    {
+      "sha": "1947e3dee0a5bb85c418a960042125802964a987",
+      "headline": {
+        "en": "Document booleans can populate two Pascal sets",
+        "fr": "Les booléens d’un document peuvent remplir deux ensembles Pascal",
+        "zh": "文档布尔值可填充两个 Pascal 集合",
+        "ru": "Булевы поля документа могут заполнять два множества Pascal"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDocVariantData.GetSetFromBooleans maps recognized boolean names to enabled and disabled RTTI set items, ignores unrelated keys and rejects duplicate aliases or non-booleans.",
+        "fr": "TDocVariantData.GetSetFromBooleans répartit les noms booléens reconnus dans deux ensembles RTTI, ignore les autres clés et refuse les alias en double ou les non-booléens.",
+        "zh": "TDocVariantData.GetSetFromBooleans 将已识别的布尔名称映射到启用和禁用 RTTI 集合，忽略其他键，拒绝重复别名或非布尔值。",
+        "ru": "TDocVariantData.GetSetFromBooleans раскладывает известные булевы поля по двум множествам RTTI, игнорирует посторонние ключи и отклоняет дубликаты и небу́левы значения."
+      },
+      "impact": {
+        "en": "Delphi/FPC configuration parsers can distinguish explicitly enabled and disabled values without writing their own RTTI mapping.",
+        "fr": "Les analyseurs de configuration Delphi/FPC peuvent distinguer l’activation et la désactivation explicites sans réécrire la correspondance RTTI.",
+        "zh": "Delphi/FPC 配置解析器可区分明确启用和禁用的值，无需自编 RTTI 映射。",
+        "ru": "Парсеры конфигурации Delphi/FPC могут отличать явное включение от отключения без собственного отображения RTTI."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.variants",
+        "test.core.data"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TDocVariantData.GetSetFromBooleans",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "de10635557499ae07c9b7918818d963b455a8303",
+      "headline": {
+        "en": "Mustache resolves simple record-list fields once per section",
+        "fr": "Mustache résout les champs simples une fois par section de liste",
+        "zh": "Mustache 每个记录列表区段只解析一次简单字段",
+        "ru": "Mustache разрешает простые поля списка один раз на секцию"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TryRenderRecordList resolves eligible direct fields before iterating the records and falls back to general rendering for unsupported tags or layouts.",
+        "fr": "TryRenderRecordList résout les champs directs admissibles avant de parcourir les enregistrements et revient au rendu général pour les balises ou structures non prises en charge.",
+        "zh": "TryRenderRecordList 在遍历记录前解析符合条件的直接字段；不支持的标签或布局仍使用通用渲染。",
+        "ru": "TryRenderRecordList разрешает подходящие прямые поля до обхода записей и оставляет общий рендеринг для неподдерживаемых тегов и структур."
+      },
+      "impact": {
+        "en": "Delphi/FPC services rendering simple record lists can perform fewer RTTI lookups without changing their templates.",
+        "fr": "Les services Delphi/FPC qui rendent des listes simples réduisent les recherches RTTI sans modifier leurs modèles.",
+        "zh": "渲染简单记录列表的 Delphi/FPC 服务可以减少 RTTI 查找，无需改变模板。",
+        "ru": "Сервисы Delphi/FPC с простыми списками могут сократить число поисков RTTI без изменений шаблонов."
+      },
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.mustache",
+        "test.core.data"
+      ]
+    },
+    {
+      "sha": "7b01ddd1f5d8b6ebb1f5d50509cf9a990176fc82",
+      "headline": {
+        "en": "Proxy response filtering checks the exact remote-IP field",
+        "fr": "Le filtre proxy contrôle le champ d’IP distante exact",
+        "zh": "代理响应过滤检查确切的远端 IP 字段",
+        "ru": "Фильтр прокси проверяет точное поле удалённого IP"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "ProxyStripRemoteIP now checks the field name directly and IdemHeaderSep accepts two-character names.",
+        "fr": "ProxyStripRemoteIP vérifie directement le nom du champ et IdemHeaderSep accepte les noms de deux caractères.",
+        "zh": "ProxyStripRemoteIP 现在直接检查字段名称，IdemHeaderSep 接受两个字符的名称。",
+        "ru": "ProxyStripRemoteIP проверяет имя поля напрямую, а IdemHeaderSep принимает имена из двух символов."
+      },
+      "impact": {
+        "en": "Proxy header matching is corrected without a Pascal API or configuration change for Delphi/FPC services.",
+        "fr": "La comparaison des en-têtes est corrigée sans changement d’API Pascal ni de configuration Delphi/FPC.",
+        "zh": "修复代理标头匹配，无需更改 Delphi/FPC 的 Pascal API 或配置。",
+        "ru": "Сопоставление заголовков исправлено без изменения API Pascal или конфигурации Delphi/FPC."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.proxy"
+      ]
+    },
+    {
+      "sha": "78471f3021dfea0fac52ebf22cb230b37185b21a",
+      "headline": {
+        "en": "Directory route imports gain a normalization step",
+        "fr": "Les imports de routes depuis un dossier gagnent une normalisation",
+        "zh": "目录路由导入新增规范化步骤",
+        "ru": "Импорт маршрутов из каталога получает нормализацию"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "AddFromFiles loads each route via LoadConfigFile, normalizes object roots and retains tolerant decoding. AddFromFile also calls NormalizeUrlSettings before strict loading.",
+        "fr": "AddFromFiles lit chaque route avec LoadConfigFile, normalise les objets racines et conserve le décodage tolérant. AddFromFile appelle aussi NormalizeUrlSettings avant le chargement strict.",
+        "zh": "AddFromFiles 使用 LoadConfigFile 加载每条路由、规范化对象根，并保留宽松解码。AddFromFile 也在严格加载前调用 NormalizeUrlSettings。",
+        "ru": "AddFromFiles загружает маршрут через LoadConfigFile, нормализует объекты верхнего уровня и сохраняет гибкий разбор. AddFromFile также вызывает NormalizeUrlSettings перед строгой загрузкой."
+      },
+      "impact": {
+        "en": "Delphi/FPC settings subclasses can share normalization across both loaders. Directory imports can skip invalid files without undoing previous additions.",
+        "fr": "Les sous-classes Delphi/FPC peuvent partager la normalisation entre les deux chargeurs. Un fichier invalide du dossier peut être ignoré sans annuler les ajouts précédents.",
+        "zh": "Delphi/FPC 设置子类可在两个加载器间共享规范化；目录导入可跳过无效文件，不撤回先前添加项。",
+        "ru": "Подклассы настроек Delphi/FPC могут разделять нормализацию между загрузчиками. Некорректный файл можно пропустить без отмены предыдущих добавлений."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyServerSettings.NormalizeUrlSettings",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyServerSettings.AddFromFiles",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "199a51b10f0fed4ba822d43aaea9c5c153dae0d1",
+      "headline": {
+        "en": "Proxy header checks avoid temporary normalized strings",
+        "fr": "Le proxy évite les chaînes normalisées temporaires pour les en-têtes",
+        "zh": "代理标头检查避免临时规范化字符串",
+        "ru": "Проверка заголовков прокси обходится без временных строк"
+      },
+      "category": "performance",
+      "severity": "low",
+      "what_changed": {
+        "en": "IdemHeaderSep compares a bounded stack buffer with normalized separators. A later commit adjusts the short-name guard and remote-IP comparison.",
+        "fr": "IdemHeaderSep compare un tampon borné sur la pile en normalisant les séparateurs. Un commit ultérieur corrige la longueur minimale et la comparaison de l’IP distante.",
+        "zh": "IdemHeaderSep 使用有界栈缓冲区比较并规范化分隔符。后续提交调整短名称判断及远端 IP 比较。",
+        "ru": "IdemHeaderSep сравнивает ограниченный буфер на стеке с нормализованными разделителями. Позднее исправлены условие для коротких имён и сравнение удалённого IP."
+      },
+      "impact": {
+        "en": "Delphi and FPC proxies need no configuration change for this internal allocation optimization.",
+        "fr": "Cette optimisation interne des allocations n’exige aucun changement de configuration pour les proxys Delphi et FPC.",
+        "zh": "此内部内存分配优化无需更改 Delphi 和 FPC 代理配置。",
+        "ru": "Внутренняя оптимизация выделений не требует менять настройки прокси Delphi и FPC."
+      },
+      "action": "none",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.fmt",
+        "mormot.net.proxy"
+      ]
+    },
+    {
+      "sha": "d64b2857ab9a0d65ec37eeddb4184f84dc6dc999",
+      "headline": {
+        "en": "Async connections return the original peer IP through a method",
+        "fr": "Les connexions asynchrones renvoient l’IP du pair via une méthode",
+        "zh": "异步连接通过方法返回原始对端 IP",
+        "ru": "Асинхронное соединение отдаёт исходный IP методом"
+      },
+      "category": "breaking",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpAsyncServerConnection removes PeerIP and exposes GetPeerIP(var IP). It reuses the saved numeric address, including IPv6 loopback, and returns empty for non-IP peers.",
+        "fr": "THttpAsyncServerConnection retire PeerIP et expose GetPeerIP(var IP), qui réutilise l’adresse numérique enregistrée, y compris le rebouclage IPv6, ou renvoie une chaîne vide hors IP.",
+        "zh": "THttpAsyncServerConnection 移除 PeerIP，公开 GetPeerIP(var IP)，复用保存的数字地址（含 IPv6 环回），非 IP 对端返回空。",
+        "ru": "THttpAsyncServerConnection удаляет PeerIP и открывает GetPeerIP(var IP), используя сохранённый числовой адрес, включая петлевой IPv6; для не-IP адресов результат пуст."
+      },
+      "impact": {
+        "en": "Direct PeerIP reads in Delphi/FPC no longer compile. The method gives the TCP peer, not the proxy-resolved forwarded address.",
+        "fr": "Les lectures directes de PeerIP ne compilent plus sous Delphi/FPC. La méthode renvoie le pair TCP, pas l’adresse transmise résolue par le proxy.",
+        "zh": "Delphi/FPC 中直接读取 PeerIP 不再编译。方法返回 TCP 对端，而非代理解析的转发地址。",
+        "ru": "Прямое чтение PeerIP больше не компилируется в Delphi/FPC. Метод отдаёт TCP-адрес, а не адрес из переадресации."
+      },
+      "action": "migration-required",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.async",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpAsyncServerConnection.PeerIP",
+          "change": "removed"
+        },
+        {
+          "symbol": "THttpAsyncServerConnection.GetPeerIP",
+          "change": "added"
+        }
+      ],
+      "action_detail": {
+        "en": "Replace reads of PeerIP with GetPeerIP(IP), where IP is a RawUtf8 variable.",
+        "fr": "Remplacez les lectures de PeerIP par GetPeerIP(IP), avec IP de type RawUtf8.",
+        "zh": "将 PeerIP 读取改为 GetPeerIP(IP)，其中 IP 是 RawUtf8 变量。",
+        "ru": "Замените чтение PeerIP на GetPeerIP(IP), где IP — переменная RawUtf8."
+      }
+    },
+    {
+      "sha": "ea230f814ce192ef846727962c5423a76de88463",
+      "headline": {
+        "en": "Reverse routes gain native upgrade and range controls",
+        "fr": "Les routes inverses gagnent des contrôles natifs des bascules et plages",
+        "zh": "反向代理路由新增原生升级和范围控制",
+        "ru": "Обратные маршруты получают настройки апгрейда и диапазонов"
+      },
+      "category": "feature",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpProxyUrlSettings adds DisableWebSocket, RejectRange and SendRemoteIPResponseHeader. The first two return HTTP 400 and HTTP 501 respectively when enabled and applicable; the third emits the resolved frontend IP on admitted responses.",
+        "fr": "THttpProxyUrlSettings ajoute DisableWebSocket, RejectRange et SendRemoteIPResponseHeader. Selon le cas, les deux premiers renvoient HTTP 400 et HTTP 501 ; le troisième publie l’IP frontale résolue pour les réponses admises.",
+        "zh": "THttpProxyUrlSettings 新增 DisableWebSocket、RejectRange 和 SendRemoteIPResponseHeader。前两个启用且适用时分别返回 HTTP 400 和 HTTP 501；第三个为已放行响应输出解析后的前端 IP。",
+        "ru": "THttpProxyUrlSettings добавляет DisableWebSocket, RejectRange и SendRemoteIPResponseHeader. Первые два при срабатывании возвращают HTTP 400 и HTTP 501; третий добавляет определённый IP фронтенда к разрешённым ответам."
+      },
+      "impact": {
+        "en": "The switches are opt-in for native Delphi/FPC reverse proxies. Use the corresponding options at edition head, not these interim properties.",
+        "fr": "Ces réglages sont optionnels dans les proxys Delphi/FPC natifs. En fin d’édition, utilisez les indicateurs correspondants, pas ces propriétés intermédiaires.",
+        "zh": "这些开关在原生 Delphi/FPC 反向代理中默认不启用。本版最终提交应使用对应选项，而不是这些中间属性。",
+        "ru": "Для нативных прокси Delphi/FPC эти настройки включаются по выбору. В итоговой ревизии используйте соответствующие флаги, а не промежуточные свойства."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "waptproxy",
+        "mormot.net.proxy",
+        "test.net.proto"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpProxyUrlSettings.DisableWebSocket",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.RejectRange",
+          "change": "added"
+        },
+        {
+          "symbol": "THttpProxyUrlSettings.SendRemoteIPResponseHeader",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "7362fde84a813eea893dfae48bdcd6e30f294307",
+      "headline": {
+        "en": "An empty multipart file stays separate from the next part",
+        "fr": "Un fichier multipart vide reste distinct de la partie suivante",
+        "zh": "空 multipart 文件与后续分段保持独立",
+        "ru": "Пустой multipart-файл отделяется от следующей части"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "THttpMultiPartStream.AddFileContent adds the missing CRLF for a named empty file, matching the framing of AddFile.",
+        "fr": "THttpMultiPartStream.AddFileContent ajoute le CRLF manquant pour un fichier nommé vide, comme AddFile.",
+        "zh": "THttpMultiPartStream.AddFileContent 为有文件名的空文件补齐 CRLF，与 AddFile 的分帧一致。",
+        "ru": "THttpMultiPartStream.AddFileContent добавляет недостающий CRLF для именованного пустого файла, как в AddFile."
+      },
+      "impact": {
+        "en": "Delphi/FPC clients can send an empty in-memory attachment before another file without combining the two parts.",
+        "fr": "Les clients Delphi/FPC peuvent envoyer une pièce jointe vide en mémoire avant un autre fichier sans fusionner les parties.",
+        "zh": "Delphi/FPC 客户端可在另一个文件前发送空内存附件，而不会合并两个分段。",
+        "ru": "Клиенты Delphi/FPC могут отправить пустое вложение из памяти перед другим файлом, не сливая части."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.client",
+        "test.core.base"
+      ],
+      "api_changes": [
+        {
+          "symbol": "THttpMultiPartStream.AddFileContent",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "cbbcb6aa48e8c0c41140178dcefc6a7fa5a3c07d",
+      "headline": {
+        "en": "Loaded unique lists rebuild their lookup index",
+        "fr": "Les listes uniques chargées reconstruisent leur index",
+        "zh": "加载后的唯一列表会重建查找索引",
+        "ru": "При загрузке уникального списка восстанавливается индекс"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TIListParent rebuilds an existing unique index after JSON or binary loading. A later follow-up also rejects duplicate inputs.",
+        "fr": "TIListParent reconstruit l’index unique après chargement JSON ou binaire. Un correctif ultérieur rejette aussi les entrées en double.",
+        "zh": "TIListParent 在加载 JSON 或二进制数据后重建现有唯一索引；后续提交还会拒绝重复输入。",
+        "ru": "TIListParent перестраивает существующий уникальный индекс после загрузки JSON или двоичных данных. Позднее добавлено отклонение дубликатов."
+      },
+      "impact": {
+        "en": "Delphi and FPC unique lists can find loaded items and avoid adding them a second time after import.",
+        "fr": "Les listes uniques Delphi et FPC retrouvent les éléments importés et évitent de les ajouter une seconde fois.",
+        "zh": "Delphi 和 FPC 唯一列表可查找已导入元素，避免再次添加。",
+        "ru": "Уникальные списки Delphi и FPC находят импортированные элементы и не добавляют их повторно."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.collections",
+        "test.core.collections"
+      ],
+      "api_changes": [
+        {
+          "symbol": "IList.TryFromJson",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "IList.TryFromBinary",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "2c145f9c5458340608157374c52f3b84721a7c86",
+      "headline": {
+        "en": "Unique-field checks preserve pending ORM writes",
+        "fr": "Les contrôles d’unicité préservent les écritures ORM en attente",
+        "zh": "唯一字段检查保留待持久化的 ORM 写入",
+        "ru": "Проверка уникальности сохраняет ожидающие записи ORM"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TRestStorageInMemory.CopyForUpdate carries tracking bits onto record copies created by EngineUpdate and UpdateOne for unique-field checks.",
+        "fr": "TRestStorageInMemory.CopyForUpdate conserve les bits de suivi dans les copies créées par EngineUpdate et UpdateOne pour les contrôles d’unicité.",
+        "zh": "TRestStorageInMemory.CopyForUpdate 将追踪位复制到 EngineUpdate 和 UpdateOne 为检查唯一字段而创建的记录副本。",
+        "ru": "TRestStorageInMemory.CopyForUpdate переносит биты отслеживания в копии, которые EngineUpdate и UpdateOne создают для проверки уникальности."
+      },
+      "impact": {
+        "en": "Tracked in-memory Delphi/FPC tables with unique fields no longer lose pending inserts or earlier field updates when replacing a record instance.",
+        "fr": "Les tables Delphi/FPC en mémoire avec champs uniques ne perdent plus les insertions ou modifications précédentes lors du remplacement d’une instance.",
+        "zh": "对于含唯一字段且启用追踪的 Delphi/FPC 内存表，替换记录实例不再丢失待插入行或先前字段更新。",
+        "ru": "Отслеживаемые таблицы в памяти Delphi/FPC с уникальными полями не теряют ожидающие вставки и прежние обновления при замене объекта записи."
+      },
+      "action": "upgrade-recommended",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.storage",
+        "test.orm.sqlite3"
+      ],
+      "action_detail": {
+        "en": "Check a tracked insert followed by a partial update before the first flush, then verify the persistent row.",
+        "fr": "Vérifiez une insertion suivie d’une modification partielle avant le premier vidage, puis relisez la ligne persistée.",
+        "zh": "检查首次刷盘前先插入再部分更新的场景，然后核对持久化行。",
+        "ru": "Проверьте вставку и частичное обновление до первого сброса, затем сверяйте сохранённую строку."
+      }
+    },
+    {
+      "sha": "73f1c361a4f986c46dc4fa7472af3d76002dafb7",
+      "headline": {
+        "en": "In-memory field updates mark the right field for persistence",
+        "fr": "Les mises à jour en mémoire marquent le bon champ à persister",
+        "zh": "内存字段更新正确标记待持久化字段",
+        "ru": "Обновления в памяти отмечают нужное поле для сохранения"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TRestStorageInMemory.EngineUpdateField adds the updated property index to the tracking mask when change tracking is enabled.",
+        "fr": "TRestStorageInMemory.EngineUpdateField ajoute l’indice de la propriété modifiée au masque si le suivi est actif.",
+        "zh": "启用变更追踪时，TRestStorageInMemory.EngineUpdateField 将更新属性的索引加入追踪掩码。",
+        "ru": "TRestStorageInMemory.EngineUpdateField добавляет индекс обновлённого свойства в маску при включённом отслеживании."
+      },
+      "impact": {
+        "en": "Delphi and FPC services using tracked storage can persist UpdateField changes on the next flush, including updates selected by a filter.",
+        "fr": "Les services Delphi et FPC avec stockage suivi persistent les changements UpdateField au prochain vidage, y compris les mises à jour par filtre.",
+        "zh": "使用追踪存储的 Delphi 和 FPC 服务可在下次刷盘持久化 UpdateField 变更，包括由筛选条件选中的更新。",
+        "ru": "Сервисы Delphi и FPC с отслеживанием сохраняют изменения UpdateField при следующем сбросе, в том числе обновления по фильтру."
+      },
+      "action": "upgrade-recommended",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.storage",
+        "test.orm.sqlite3"
+      ],
+      "action_detail": {
+        "en": "Check that tracked UpdateField changes reach the persistence backend after flushing.",
+        "fr": "Vérifiez que les changements UpdateField suivis sont persistés après vidage.",
+        "zh": "确认追踪的 UpdateField 变更在刷盘后写入持久化后端。",
+        "ru": "Проверьте, что отслеживаемые изменения UpdateField сохраняются после сброса."
+      }
+    },
+    {
+      "sha": "bc8b17498c5556ef7198f220e2e92df9d8841425",
+      "headline": {
+        "en": "SOA dispatch preserves Apple ARM64 record limits",
+        "fr": "La répartition SOA conserve les limites des enregistrements sous Apple ARM64",
+        "zh": "SOA 分派保留 Apple ARM64 的记录限制",
+        "ru": "Диспетчеризация SOA сохраняет ограничения записей Apple ARM64"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TInterfaceFactory corrects register exhaustion handling and keeps small or homogeneous floating-point records passed by value on Apple ARM64 outside the supported stack cases.",
+        "fr": "TInterfaceFactory corrige l’épuisement des registres et maintient les petits enregistrements ou agrégats homogènes flottants passés par valeur hors des cas de pile pris en charge sous Apple ARM64.",
+        "zh": "TInterfaceFactory 修复寄存器耗尽处理，并继续拒绝 Apple ARM64 上按值传递的小记录或同构浮点聚合栈参数。",
+        "ru": "TInterfaceFactory исправляет исчерпание регистров и оставляет небольшие записи и однородные агрегаты с плавающей точкой по значению вне поддерживаемых стековых случаев Apple ARM64."
+      },
+      "impact": {
+        "en": "FPC macOS ARM64 services still reject these unsupported by-value stack cases rather than treat them as pointers. The register allocation check also affects other native ABIs.",
+        "fr": "Les services FPC macOS ARM64 rejettent toujours ces cas par valeur au lieu de les lire comme des pointeurs. Le contrôle des registres concerne aussi d’autres ABI natives.",
+        "zh": "FPC macOS ARM64 服务仍拒绝这些不支持的按值栈传递，而不会误读为指针；寄存器分配检查也影响其他原生 ABI。",
+        "ru": "Сервисы FPC macOS ARM64 отклоняют эти случаи передачи по значению вместо чтения как указателя. Проверка распределения регистров касается и других ABI."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.interfaces",
+        "test.soa.core"
+      ]
+    },
+    {
+      "sha": "6e1999b676f430e54290acd99b8981786a883f71",
+      "headline": {
+        "en": "Apple ARM64 dispatch reads aligned stack arguments",
+        "fr": "La répartition Apple ARM64 lit les arguments alignés sur la pile",
+        "zh": "Apple ARM64 分派按对齐读取栈参数",
+        "ru": "Диспетчеризация Apple ARM64 читает выровненные аргументы стека"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TInterfaceFactory computes pointer-sized slots for eligible by-reference arguments and applies natural alignment to stack offsets. A later correction preserves rejection of unsupported record shapes.",
+        "fr": "TInterfaceFactory réserve des emplacements de la taille d’un pointeur pour les arguments admissibles par référence et aligne naturellement les offsets de pile. Un correctif ultérieur maintient le rejet des formes non prises en charge.",
+        "zh": "TInterfaceFactory 对符合条件的引用参数使用指针大小的槽位，并按自然对齐计算栈偏移。后续修复保留了对不支持记录形状的拒绝。",
+        "ru": "TInterfaceFactory выделяет слоты размером с указатель для подходящих аргументов по ссылке и естественно выравнивает смещения стека. Позднейшее исправление сохраняет отказ для неподдерживаемых форм записей."
+      },
+      "impact": {
+        "en": "FPC macOS ARM64 SOA services can dispatch supported stack arguments without reading the wrong slot. Include the same-day record follow-up when staging.",
+        "fr": "Les services SOA FPC macOS ARM64 peuvent répartir les arguments pris en charge sans lire le mauvais emplacement. Incluez le correctif des enregistrements du même jour.",
+        "zh": "FPC macOS ARM64 SOA 服务可分派支持的栈参数而不读错槽位；预发布验证时应包含当天的后续记录修复。",
+        "ru": "Сервисы SOA FPC macOS ARM64 могут передавать поддерживаемые стековые аргументы без чтения неверного слота. Для проверки возьмите и последующее исправление записей."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.interfaces"
+      ]
+    }
+  ]
+}
