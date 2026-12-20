@@ -1,0 +1,434 @@
+{
+  "schema": "mormot2-monitor/raw@1",
+  "analysis_schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-19",
+  "repo": "synopse/mORMot2",
+  "generated_at": "2026-12-20T03:32:16Z",
+  "range": {
+    "since": "2026-12-18T23:00:00Z",
+    "until": "2026-12-19T23:00:00Z",
+    "base_sha": "ca0b55c22d1ce8874351be9e91e7336460ffd8b7",
+    "head_sha": "8c3fcfbd1187582258057f4ba3eea447e9cea829"
+  },
+  "version": {
+    "after": "2.4.18871",
+    "before": "2.4.18865"
+  },
+  "totals": {
+    "commits": 6,
+    "additions": 1084,
+    "deletions": 61
+  },
+  "commits": [
+    {
+      "sha": "8c3fcfbd1187582258057f4ba3eea447e9cea829",
+      "short_sha": "8c3fcfbd",
+      "subject": "core: another pass on TSynDictionary loading and DeleteDeprecated",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-19T21:16:32Z",
+      "url": "https://github.com/synopse/mORMot2/commit/8c3fcfbd1187582258057f4ba3eea447e9cea829",
+      "parents": [
+        "967bad000a071d01a4a372a1d019239bd7cb1332"
+      ],
+      "stats": {
+        "additions": 149,
+        "deletions": 20,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.data.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 2,
+          "patch": "@@ -6866,7 +6866,7 @@ function TDynArray.DeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt): P\n   src := dst + 1;\r\n   for i := 1 to result - 1 do // one-pass data deletion\r\n   begin\r\n-    run := Indexes[i] - src;\r\n+    run := PtrUInt(Indexes[i]) - src;\r\n     if run <> 0 then\r\n     begin\r\n       MoveFast(P[src * siz], P[dst * siz], run * siz);\r\n@@ -6878,7 +6878,7 @@ function TDynArray.DeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt): P\n   if run <> 0 then\r\n     MoveFast(P[src * siz], P[dst * siz], run * siz);\r\n   dec(n, result);\r\n-  FillCharFast(P[n * siz], result * siz, 0);\r\n+  FillCharFast(P[n * siz], PtrUInt(result) * siz, 0);\r\n   wassorted := fSorted;\r\n   SetCount(n);\r\n   fSorted := wassorted;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.json.pas",
+          "status": "modified",
+          "additions": 30,
+          "deletions": 9,
+          "patch": "@@ -1151,6 +1151,7 @@   TSynDictionary = class(TSynPersistent)\n   protected\r\n     fKeys: TDynArrayHashed;\r\n     fValues: TDynArray;\r\n+    fKeysMayHaveDuplicates: boolean; // conservatively disable mapped deletion\r\n     fTimeOut: TCardinalDynArray;\r\n     fSafe: TSynLocker; // Padding[] are used to store counts and tix\r\n     fOnCanDelete: TOnSynDictionaryCanDelete;\r\n@@ -9547,11 +9548,20 @@ procedure TSynDictionary.AdjustAfterLoad;\n var\r\n   i: PtrInt;\r\n   timeout: cardinal;\r\n+  duplicates: integer;\r\n begin\r\n-  fKeys.ForceRehash; // warning: duplicated keys won't be identified\r\n   fTimeOut := nil;\r\n   if fSafe.Padding[DIC_TIMESEC].VInteger = 0 then\r\n+  begin\r\n+    fKeys.ForceReHash; // no expiration: keep the original loading performance\r\n+    fKeysMayHaveDuplicates := false; // changing TimeOutSeconds clears the store\r\n     exit;\r\n+  end;\r\n+  // keep all loaded keys (even duplicates) for backward compatibility\r\n+  fKeys.Hasher.ForceReHash(@duplicates);\r\n+  fKeysMayHaveDuplicates := duplicates <> 0;\r\n+  if fKeysMayHaveDuplicates then\r\n+    fKeys.ForceReHash; // restore all hash entries as in the original loader\r\n   SetLength(fTimeOut, fKeys.Capacity);\r\n   timeout := ComputeNextTimeOut;\r\n   for i := 0 to fSafe.Padding[DIC_KEYCOUNT].VInteger - 1 do\r\n@@ -9608,6 +9618,8 @@ function TSynDictionary.DeleteDeprecated(tix64: Int64): integer;\n           inc(result);\r\n         end;\r\n       end;\r\n+      if result <> 0 then\r\n+        fKeys.ForceReHash; // mandatory after direct fKeys.Delete(i)\r\n     end\r\n     else\r\n     begin\r\n@@ -9636,17 +9648,17 @@ function TSynDictionary.DeleteDeprecated(tix64: Int64): integer;\n         // fTimeOut length is a capacity, not the logical dictionary count\r\n         timeouts.Init(TypeInfo(TCardinalDynArray), fTimeOut, @timeoutcount);\r\n         timeoutcount := n; // restore it after TDynArray.Init()\r\n-        fKeys.DynArray^.DeleteSeveral(pointer(ndx), result);\r\n+        fKeys.DeleteSeveral(pointer(ndx), result,\r\n+          {aRehash=}fKeysMayHaveDuplicates or (Int64(result) * 10 > n));\r\n         fValues.DeleteSeveral(pointer(ndx), result);\r\n         timeouts.DeleteSeveral(pointer(ndx), result);\r\n       end;\r\n     end;\r\n-    if result <> 0 then\r\n+    if (result <> 0) and\r\n+       (fSafe.Padding[DIC_KEYCOUNT].VInteger = 0) then\r\n     begin\r\n-      if fSafe.Padding[DIC_KEYCOUNT].VInteger = 0 then\r\n-        fTimeOut := nil;\r\n-      // keep the existing rehash semantics (loaded keys may not be unique)\r\n-      fKeys.ForceReHash;\r\n+      fTimeOut := nil;\r\n+      fKeysMayHaveDuplicates := false;\r\n     end;\r\n   finally\r\n     if writelocked then\r\n@@ -9666,6 +9678,7 @@ procedure TSynDictionary.DeleteAll;\n     fKeys.Hasher.ForceReHash(nil); // mandatory to avoid GPF\r\n     fValues.Clear;\r\n     fTimeOut := nil;\r\n+    fKeysMayHaveDuplicates := false;\r\n   finally\r\n     fSafe.UnLock;\r\n   end;\r\n@@ -9744,7 +9757,10 @@ function TSynDictionary.Delete(const aKey): PtrInt;\n       fValues.Delete(result);\r\n       if fSafe.Padding[DIC_TIMESEC].VInteger > 0 then\r\n         if fSafe.Padding[DIC_KEYCOUNT].VInteger = 0 then\r\n-          fTimeout := nil\r\n+        begin\r\n+          fTimeOut := nil;\r\n+          fKeysMayHaveDuplicates := false;\r\n+        end\r\n         else\r\n           MoveFast(fTimeOut[result + 1], fTimeOut[result],\r\n             (fSafe.Padding[DIC_KEYCOUNT].VInteger - result) * 4);\r\n@@ -10026,7 +10042,10 @@ function TSynDictionary.FindAndExtract(const aKey; var aValue): boolean;\n     fValues.Delete(ndx);\r\n     if fSafe.Padding[DIC_TIMESEC].VInteger > 0 then\r\n       if fSafe.Padding[DIC_KEYCOUNT].VInteger = 0 then\r\n-        fTimeout := nil\r\n+      begin\r\n+        fTimeOut := nil;\r\n+        fKeysMayHaveDuplicates := false;\r\n+      end\r\n       else\r\n         MoveFast(fTimeOut[ndx + 1], fTimeOut[ndx],\r\n           (fSafe.Padding[DIC_KEYCOUNT].VInteger - ndx) * 4);\r\n@@ -10248,6 +10267,7 @@ function TSynDictionary.LoadFromJsonBuffer(Json: PUtf8Char;\n     CustomVariantOptions := @JSON_[mFast]; // may contain TDocVariant values\r\n   fSafe.\n... [truncated, 658 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18870\n+18871",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18870'\r\n+'2.4.18871'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 115,
+          "deletions": 7,
+          "patch": "@@ -243,6 +243,8 @@   TTestCoreBase = class(TSynTestCase)\n     procedure _TDynArrayDeleteSeveral;\r\n     /// exercise dictionary expiration and callback fallback\r\n     procedure _TSynDictionaryDeleteDeprecated;\r\n+    /// keep duplicate keys loaded from JSON or binary, even after expiration\r\n+    procedure _TSynDictionaryLoadDuplicates;\r\n     /// test TSynNameValue class\r\n     procedure _TSynNameValue;\r\n     /// test TRawUtf8Interning process\r\n@@ -2375,12 +2377,17 @@ procedure TTestCoreBase._TSynDictionaryDeleteDeprecated;\n var\r\n   dict: TSynDictionary;\r\n   timeouts: TCardinalDynArray;\r\n-  i, j, expected: integer;\r\n+  i, j, expected, mode, step: integer;\r\n   value: RawUtf8;\r\n   callback: boolean;\r\n begin\r\n-  for callback := false to true do\r\n+  for mode := 0 to 2 do\r\n   begin\r\n+    callback := mode = 2;\r\n+    if mode = 1 then\r\n+      step := 20 // sparse scattered expiration: use index mapping\r\n+    else\r\n+      step := 3; // dense expiration: rehash, or callback fallback\r\n     dict := TSynDictionary.Create(TypeInfo(TIntegerDynArray),\r\n       TypeInfo(TRawUtf8DynArray), false, 60);\r\n     try\r\n@@ -2390,6 +2397,8 @@ procedure TTestCoreBase._TSynDictionaryDeleteDeprecated;\n         value := Int32ToUtf8(i);\r\n         CheckEqual(dict.Add(i, value), i);\r\n       end;\r\n+      if mode = 1 then // a successful unique load must allow mapping too\r\n+        Check(dict.LoadFromBinary(dict.SaveToBinary));\r\n       // deterministic timestamps; no Sleep(), no wall-clock dependency\r\n       timeouts := dict.TimeOut;\r\n       for i := 0 to N - 1 do\r\n@@ -2399,14 +2408,14 @@ procedure TTestCoreBase._TSynDictionaryDeleteDeprecated;\n       timeouts := dict.TimeOut;\r\n       expected := 0;\r\n       for i := 0 to N - 1 do\r\n-        if i mod 3 = 0 then\r\n+        if i mod step = 0 then\r\n         begin\r\n           timeouts[i] := TIX - 1;\r\n           if not callback or\r\n              (i and 1 = 0) then\r\n             inc(expected);\r\n         end\r\n-        else if i mod 3 = 1 then\r\n+        else if i mod step = 1 then\r\n           timeouts[i] := TIX // equal is not expired\r\n         else\r\n           timeouts[i] := 0; // zero is never expired\r\n@@ -2417,7 +2426,7 @@ procedure TTestCoreBase._TSynDictionaryDeleteDeprecated;\n       CheckEqual(dict.Count, N - expected);\r\n       j := 0;\r\n       for i := 0 to N - 1 do\r\n-        if (i mod 3 = 0) and\r\n+        if (i mod step = 0) and\r\n            (not callback or\r\n             (i and 1 = 0)) then\r\n           CheckEqual(dict.Find(i), -1)\r\n@@ -2426,10 +2435,11 @@ procedure TTestCoreBase._TSynDictionaryDeleteDeprecated;\n           CheckEqual(dict.Find(i), j);\r\n           Check(dict.FindAndCopy(i, value, false));\r\n           CheckEqual(value, Int32ToUtf8(i));\r\n-          case i mod 3 of\r\n+          case i mod step of\r\n             0: CheckEqual(dict.TimeOut[j], TIX - 1);\r\n             1: CheckEqual(dict.TimeOut[j], TIX);\r\n-            2: CheckEqual(dict.TimeOut[j], 0);\r\n+          else\r\n+            CheckEqual(dict.TimeOut[j], 0);\r\n           end;\r\n           inc(j);\r\n         end;\r\n@@ -2454,6 +2464,104 @@ procedure TTestCoreBase._TSynDictionaryDeleteDeprecated;\n   end;\r\n end;\r\n \r\n+procedure TTestCoreBase._TSynDictionaryLoadDuplicates;\r\n+const\r\n+  N = 40;\r\n+  TIX = 100;\r\n+var\r\n+  dict: TSynDictionary;\r\n+  keys, values, copied: TRawUtf8DynArray;\r\n+  timeouts: TCardinalDynArray;\r\n+  json, key, value: RawUtf8;\r\n+  binary: RawByteString;\r\n+  ci, frombinary: boolean;\r\n+  i, j: integer;\r\n+begin\r\n+  SetLength(keys, N);\r\n+  SetLength(values, N);\r\n+  for ci := false to true do\r\n+  begin\r\n+    // three equal keys, including case-insensitive equivalence\r\n+    keys[0] := 'a';\r\n+    keys[1] := 'a';\r\n+    if ci then\r\n+      keys[1] := 'A';\r\n+    keys[2] := 'a';\r\n+    for i := 3 to N - 1 do\r\n+      keys[i] := Int32ToUtf8(i);\r\n+    json := '{';\r\n+    for i := 0 to N - 1 do\r\n+    begin\r\n+      values[i] := Int32ToUtf8(i);\r\n+      if i <> 0 then\r\n+        json := json + ',';\r\n+      json := json + '\"' + keys[i] + '\":\"' + values[i] + '\"';\r\n+    en\n... [truncated, 2645 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.data",
+        "mormot.core.json"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "967bad000a071d01a4a372a1d019239bd7cb1332",
+      "short_sha": "967bad00",
+      "subject": "core: optimized TSynDictionary.DeleteDeprecated",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-19T16:21:54Z",
+      "url": "https://github.com/synopse/mORMot2/commit/967bad000a071d01a4a372a1d019239bd7cb1332",
+      "parents": [
+        "5e2aefd7905478bf0e9509091a4416b937b9faf9"
+      ],
+      "stats": {
+        "additions": 376,
+        "deletions": 21,
+        "files": 5
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.data.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -2008,6 +2008,7 @@   TDynArrayHashed = record\n     /// delete several items from this hashed dynamic array at once\r\n     // - indexes should be valid, sorted in ascending order, with no duplicates\r\n     // - much faster than repeated Delete() calls for large arrays\r\n+    // - aRehash=false requires a fully indexed array with unique keys\r\n     function DeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt;\r\n       aRehash: boolean = true): PtrInt;\r\n     /// search for an element value inside the dynamic array without hashing\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.json.pas",
+          "status": "modified",
+          "additions": 62,
+          "deletions": 16,
+          "patch": "@@ -9561,7 +9561,11 @@ procedure TSynDictionary.AdjustAfterLoad;\n function TSynDictionary.DeleteDeprecated(tix64: Int64): integer;\r\n var\r\n   i, tomove: PtrInt;\r\n+  n, timeoutcount: integer;\r\n   tix32, c32, timeout32: cardinal;\r\n+  ndx: TIntegerDynArray;\r\n+  timeouts: TDynArray;\r\n+  writelocked: boolean;\r\n begin\r\n   result := 0;\r\n   if (self = nil) or\r\n@@ -9576,34 +9580,76 @@ function TSynDictionary.DeleteDeprecated(tix64: Int64): integer;\n   if (c32 = tix32) or\r\n      not LockedExc32(fSafe.Padding[DIC_TIMETIX].VCardinal, tix32, c32) then\r\n     exit; // no need to search more often than every second\r\n+  writelocked := false;\r\n   fSafe.ReadWriteLock; // would upgrade to cWrite only if needed\r\n   try\r\n-    for i := fSafe.Padding[DIC_KEYCOUNT].VInteger - 1 downto 0 do\r\n+    n := fSafe.Padding[DIC_KEYCOUNT].VInteger;\r\n+    if Assigned(fOnCanDelete) then\r\n+    begin\r\n+      // preserve callback order and the intermediate dictionary state\r\n+      for i := n - 1 downto 0 do\r\n+      begin\r\n+        timeout32 := fTimeOut[i];\r\n+        if (tix32 > timeout32) and\r\n+           (timeout32 <> 0) and\r\n+           (not Assigned(fOnCanDelete) or\r\n+            fOnCanDelete(fKeys.ItemPtr(i)^, fValues.ItemPtr(i)^, i)) then\r\n+        begin\r\n+          if not writelocked then\r\n+          begin\r\n+            fSafe.Lock; // = cWrite\r\n+            writelocked := true;\r\n+          end;\r\n+          fKeys.Delete(i);\r\n+          fValues.Delete(i);\r\n+          tomove := fSafe.Padding[DIC_KEYCOUNT].VInteger - i;\r\n+          if tomove <> 0 then\r\n+            MoveFast(fTimeOut[i + 1], fTimeOut[i], tomove * 4);\r\n+          inc(result);\r\n+        end;\r\n+      end;\r\n+    end\r\n+    else\r\n     begin\r\n-      timeout32 := fTimeOut[i];\r\n-      if (tix32 > timeout32) and\r\n-         (timeout32 <> 0) and\r\n-         (not Assigned(fOnCanDelete) or\r\n-          fOnCanDelete(fKeys.ItemPtr(i)^, fValues.ItemPtr(i)^, i)) then\r\n+      // gather increasing original indexes, without allocation if none expire\r\n+      for i := 0 to n - 1 do\r\n       begin\r\n-        if result = 0 then\r\n+        timeout32 := fTimeOut[i];\r\n+        if (tix32 <= timeout32) or\r\n+           (timeout32 = 0) then\r\n+          continue;\r\n+        if not writelocked then\r\n+        begin\r\n           fSafe.Lock; // = cWrite\r\n-        fKeys.Delete(i);\r\n-        fValues.Delete(i);\r\n-        tomove := fSafe.Padding[DIC_KEYCOUNT].VInteger - i;\r\n-        if tomove <> 0 then\r\n-          MoveFast(fTimeOut[i + 1], fTimeOut[i], tomove * 4);\r\n-        inc(result);\r\n+          writelocked := true;\r\n+          // a reader may have refreshed this timeout before the upgrade\r\n+          timeout32 := fTimeOut[i];\r\n+          if (tix32 <= timeout32) or\r\n+             (timeout32 = 0) then\r\n+            continue;\r\n+        end;\r\n+        AddInteger(ndx, result, i);\r\n+      end;\r\n+      if result <> 0 then\r\n+      begin\r\n+        // all three arrays share original indexes, but have independent counts\r\n+        // fTimeOut length is a capacity, not the logical dictionary count\r\n+        timeouts.Init(TypeInfo(TCardinalDynArray), fTimeOut, @timeoutcount);\r\n+        timeoutcount := n; // restore it after TDynArray.Init()\r\n+        fKeys.DynArray^.DeleteSeveral(pointer(ndx), result);\r\n+        fValues.DeleteSeveral(pointer(ndx), result);\r\n+        timeouts.DeleteSeveral(pointer(ndx), result);\r\n       end;\r\n     end;\r\n     if result <> 0 then\r\n     begin\r\n       if fSafe.Padding[DIC_KEYCOUNT].VInteger = 0 then\r\n-        fTimeout := nil;\r\n-      fKeys.ForceReHash; // mandatory after direct fKeys.Delete(i)\r\n+        fTimeOut := nil;\r\n+      // keep the existing rehash semantics (loaded keys may not be unique)\r\n+      fKeys.ForceReHash;\r\n     end;\r\n   finally\r\n-    if result > 0 then\r\n+    if writelocked then\r\n       fSafe.UnLock; // = cWrite\r\n     fSafe.ReadWriteUnLock;\r\n   end;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18869\n+18870",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18869'\r\n+'2.4.18870'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/orm/mormot.orm.storage.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 3,
+          "patch": "@@ -2625,12 +2625,12 @@ procedure TRestStorageInMemory.DeleteSeveral(Indexes: PIntegerArray; DeleteCount\n         break;\r\n       end;\r\n   // heuristic: rebuild for dense deletions (> 10% of rows)\r\n-  rehash := DeleteCount > fCount div 10;\r\n+  rehash := Int64(DeleteCount) * 10 > fCount;\r\n   if not rehash then\r\n   begin\r\n     // share one mapping for all hashers (nil for a contiguous range)\r\n     fValues.DynArray^.BuildDeleteMap(Indexes, DeleteCount, map);\r\n-    for f := 0 to high(fUnique) do\r\n+    for f := 0 to length(fUnique) - 1 do\r\n       fUnique[f].Hasher.HashDeleteSeveral(Indexes, DeleteCount, pointer(map));\r\n     fValues.Hasher.HashDeleteSeveral(Indexes, DeleteCount, pointer(map));\r\n   end;\r\n@@ -2639,7 +2639,7 @@ procedure TRestStorageInMemory.DeleteSeveral(Indexes: PIntegerArray; DeleteCount\n   if rehash then\r\n   begin\r\n     fValues.ForceReHash;\r\n-    for f := 0 to high(fUnique) do\r\n+    for f := 0 to length(fUnique) - 1 do\r\n       fUnique[f].Hasher.ForceReHash;\r\n   end;\r\n   if fCount = 0 then\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 275,
+          "deletions": 0,
+          "patch": "@@ -215,6 +215,7 @@   TTestCoreBase = class(TSynTestCase)\n     procedure TDynArrayHashedSlow(Context: TObject);\r\n     /// test the TSynDictionary class\r\n     procedure TSynDictionarySlow(Context: TObject);\r\n+    function BulkCanDelete(const aKey, aValue; aIndex: integer): boolean;\r\n     /// test UTF-8 and Win-Ansi conversion (from or to, through RawUnicode)\r\n     procedure Utf8Slow(Context: TObject);\r\n     /// test the TSynTimeZone class and its cross-platform local time process\r\n@@ -238,6 +239,10 @@   TTestCoreBase = class(TSynTestCase)\n     procedure _TSynList;\r\n     /// test the TDynArray object and methods - also launch background *Slow()\r\n     procedure _TDynArray;\r\n+    /// exercise stable bulk compaction and both hash maintenance algorithms\r\n+    procedure _TDynArrayDeleteSeveral;\r\n+    /// exercise dictionary expiration and callback fallback\r\n+    procedure _TSynDictionaryDeleteDeprecated;\r\n     /// test TSynNameValue class\r\n     procedure _TSynNameValue;\r\n     /// test TRawUtf8Interning process\r\n@@ -2179,6 +2184,276 @@ function FVSort(const A, B): integer;\n     PChar(pointer(TFV(A).Detailed)), PChar(pointer(TFV(B).Detailed)));\r\n end;\r\n \r\n+type\r\n+  TBulkDeleteObject = class\r\n+    ID: integer;\r\n+    Destroyed: PInteger;\r\n+    destructor Destroy; override;\r\n+  end;\r\n+  TBulkDeleteObjArray = array of TBulkDeleteObject;\r\n+\r\n+destructor TBulkDeleteObject.Destroy;\r\n+begin\r\n+  inc(Destroyed^);\r\n+  inherited Destroy;\r\n+end;\r\n+\r\n+function BulkCollisionHash(const Item; Hasher: THasher): cardinal;\r\n+begin\r\n+  result := $ffffffff; // last bucket for PO2/Lemire, same bucket on all targets\r\n+end;\r\n+\r\n+procedure TTestCoreBase._TDynArrayDeleteSeveral;\r\n+var\r\n+  a, shared: TRawUtf8DynArray;\r\n+  records: TAmountDynArray;\r\n+  objects: TBulkDeleteObjArray;\r\n+  d: TDynArray;\r\n+  ndx: TIntegerDynArray;\r\n+  i, destroyed, count: integer;\r\n+  o: TBulkDeleteObject;\r\n+\r\n+  procedure TestHashed(n, shape: integer; rehash: boolean);\r\n+  var\r\n+    values, indexes: TIntegerDynArray;\r\n+    h: TDynArrayHashed;\r\n+    count, i, j, k: integer;\r\n+  begin\r\n+    if n = 32 then\r\n+      h.Init(TypeInfo(TIntegerDynArray), values, BulkCollisionHash,\r\n+        nil, nil, @count)\r\n+    else\r\n+      h.InitSpecific(TypeInfo(TIntegerDynArray), values, ptInteger, @count);\r\n+    h.Capacity := n;\r\n+    h.Count := n;\r\n+    for i := 0 to n - 1 do\r\n+      values[i] := i;\r\n+    h.ForceReHash;\r\n+    SetLength(indexes, 4);\r\n+    case shape of\r\n+      0: // scattered\r\n+        begin\r\n+          indexes[0] := 0;\r\n+          indexes[1] := 3;\r\n+          indexes[2] := n div 2;\r\n+          indexes[3] := n - 1;\r\n+        end;\r\n+      1: // contiguous middle\r\n+        for i := 0 to 3 do\r\n+          indexes[i] := n div 2 + i;\r\n+      2: // contiguous tail\r\n+        for i := 0 to 3 do\r\n+          indexes[i] := n - 4 + i;\r\n+    end;\r\n+    h.DynArray^.Sorted := true;\r\n+    CheckEqual(h.DeleteSeveral(nil, 0, rehash), 0);\r\n+    CheckEqual(h.DeleteSeveral(pointer(indexes), 4, rehash), 4);\r\n+    CheckEqual(count, n - 4);\r\n+    Check(h.DynArray^.Sorted);\r\n+    j := 0;\r\n+    k := 0;\r\n+    for i := 0 to n - 1 do\r\n+      if (k < 4) and\r\n+         (i = indexes[k]) then\r\n+      begin\r\n+        CheckEqual(h.FindHashed(i), -1);\r\n+        inc(k);\r\n+      end\r\n+      else\r\n+      begin\r\n+        CheckEqual(values[j], i);\r\n+        CheckEqual(h.FindHashed(i), j);\r\n+        inc(j);\r\n+      end;\r\n+    // clear via the bulk API, then verify the hash is usable again\r\n+    SetLength(indexes, count);\r\n+    for i := 0 to count - 1 do\r\n+      indexes[i] := i;\r\n+    CheckEqual(h.DeleteSeveral(pointer(indexes), length(indexes), rehash),\r\n+      n - 4);\r\n+    CheckEqual(count, 0);\r\n+    i := n + 1;\r\n+    CheckEqual(h.FindHashed(i), -1);\r\n+    CheckEqual(h.FindHashedAndUpdate(i, true), 0);\r\n+    CheckEqual(h.FindHashed(i), 0);\r\n+  end;\r\n+\r\n+begin\r\n+  // exercise both 16-bit (where available) and 32-bit hash tables\r\n+  for i := 0 to 2 do\r\n+  begin\r\n+    TestHashed(10000, i, false);\r\n+    TestHashed(10000, i, true);\n... [truncated, 5395 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "test/test.orm.core.pas",
+          "status": "modified",
+          "additions": 33,
+          "deletions": 0,
+          "patch": "@@ -255,6 +255,39 @@ procedure TTestOrmCore._BulkBatchDelete;\n           Check(not Server.Orm.MemberExists(TOrmBatchDelete, i));\r\n         Check(Server.Orm.MemberExists(TOrmBatchDelete, 97));\r\n         CheckEqual(Server.Orm.TableRowCount(TOrmBatchDelete), 53);\r\n+        // sparse, scattered deletions must use the shared index map\r\n+        for i := 130 to 1130 do\r\n+        begin\r\n+          Rec.Name := Int32ToUtf8(i);\r\n+          CheckEqual(Server.Orm.Add(Rec, true), i);\r\n+        end;\r\n+        Batch := TRestBatch.Create(Server.Orm, TOrmBatchDelete, 100);\r\n+        try\r\n+          for i := 0 to 31 do\r\n+            Check(Batch.Delete(130 + i * 3) >= 0);\r\n+          CheckEqual(Server.Orm.BatchSend(Batch, IDs), HTTP_SUCCESS);\r\n+          CheckEqual(length(IDs), 32);\r\n+          for i := 0 to 31 do\r\n+            CheckEqual(IDs[i], HTTP_SUCCESS);\r\n+        finally\r\n+          Batch.Free;\r\n+        end;\r\n+        CheckEqual(Server.Orm.TableRowCount(TOrmBatchDelete), 1022);\r\n+        for i := 130 to 1130 do\r\n+          if (i <= 223) and\r\n+             ((i - 130) mod 3 = 0) then\r\n+            Check(not Server.Orm.MemberExists(TOrmBatchDelete, i))\r\n+          else\r\n+          begin\r\n+            Check(Server.Orm.Retrieve(i, Rec));\r\n+            CheckEqual(Rec.Name, Int32ToUtf8(i));\r\n+          end;\r\n+        // check every deleted UNIQUE key can be reused\r\n+        for i := 0 to 31 do\r\n+        begin\r\n+          Rec.Name := Int32ToUtf8(130 + i * 3);\r\n+          CheckEqual(Server.Orm.Add(Rec, true), 1131 + i);\r\n+        end;\r\n       finally\r\n         Rec.Free;\r\n       end;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "performance",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core",
+        "ORM",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.data",
+        "mormot.core.json",
+        "mormot.orm.storage"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "5e2aefd7905478bf0e9509091a4416b937b9faf9",
+      "short_sha": "5e2aefd7",
+      "subject": "test: cover batch deletion of our in-memory storage",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-19T16:03:15Z",
+      "url": "https://github.com/synopse/mORMot2/commit/5e2aefd7905478bf0e9509091a4416b937b9faf9",
+      "parents": [
+        "7c8699c24b69263c90f2325bc1e6d34ab3214b25"
+      ],
+      "stats": {
+        "additions": 98,
+        "deletions": 2,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18868\n+18869",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18868'\r\n+'2.4.18869'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.orm.core.pas",
+          "status": "modified",
+          "additions": 96,
+          "deletions": 0,
+          "patch": "@@ -122,11 +122,20 @@   TTestOrmCore = class(TSynTestCase)\n     // - use ExportServerGlobalLibraryRequest/TRestClientLibraryRequest for communication\r\n     // - without any SQLite3 engine linked\r\n     procedure _TRestServerFullMemory;\r\n+    /// exercise bulk DELETE batches and sequential fallback\r\n+    procedure _BulkBatchDelete;\r\n   end;\r\n \r\n implementation  \r\n \r\n type\r\n+  TOrmBatchDelete = class(TOrm)\r\n+  protected\r\n+    fName: RawUtf8;\r\n+  published\r\n+    property Name: RawUtf8 read fName write fName stored AS_UNIQUE;\r\n+  end;\r\n+\r\n   TOrmJson = class(TOrm)\r\n   protected\r\n     fJson: RawJson;\r\n@@ -170,6 +179,93 @@ procedure TTestOrmCore._TOrmModel;\n   Check(U.Root = '');\r\n end;\r\n \r\n+procedure TTestOrmCore._BulkBatchDelete;\r\n+var\r\n+  Model: TOrmModel;\r\n+  Server: TRestServerFullMemory;\r\n+  Rec: TOrmBatchDelete;\r\n+  Batch: TRestBatch;\r\n+  IDs: TIDDynArray;\r\n+  i: integer;\r\n+begin\r\n+  Model := TOrmModel.Create([TOrmBatchDelete]);\r\n+  try\r\n+    Server := TRestServerFullMemory.Create(Model);\r\n+    try\r\n+      Rec := TOrmBatchDelete.Create;\r\n+      try\r\n+        for i := 1 to 128 do\r\n+        begin\r\n+          Rec.Name := Int32ToUtf8(i);\r\n+          CheckEqual(Server.Orm.Add(Rec, true), i);\r\n+        end;\r\n+        // two transaction chunks; reverse batch order; reuse a UNIQUE value\r\n+        Batch := TRestBatch.Create(Server.Orm, TOrmBatchDelete, 23);\r\n+        try\r\n+          for i := 64 downto 25 do\r\n+            Check(Batch.Delete(i) >= 0);\r\n+          Rec.Name := '64';\r\n+          Check(Batch.Add(Rec, true, false, ALL_FIELDS) >= 0);\r\n+          CheckEqual(Server.Orm.BatchSend(Batch, IDs), HTTP_SUCCESS);\r\n+          CheckEqual(length(IDs), 41);\r\n+          for i := 0 to 39 do\r\n+            CheckEqual(IDs[i], HTTP_SUCCESS);\r\n+          CheckEqual(IDs[40], 129);\r\n+        finally\r\n+          Batch.Free;\r\n+        end;\r\n+        CheckEqual(Server.Orm.TableRowCount(TOrmBatchDelete), 89);\r\n+        for i := 1 to 128 do\r\n+          Check(Server.Orm.MemberExists(TOrmBatchDelete, i) =\r\n+            ((i < 25) or (i > 64)));\r\n+        Check(Server.Orm.Retrieve(129, Rec));\r\n+        CheckEqual(Rec.Name, '64');\r\n+        // repeated or absent IDs are not silently deduplicated\r\n+        Batch := TRestBatch.Create(Server.Orm, TOrmBatchDelete, 100);\r\n+        try\r\n+          for i := 1 to 18 do\r\n+            Check(Batch.Delete(i) >= 0);\r\n+          Check(Batch.Delete(1) >= 0);\r\n+          Check(Batch.Delete(9999) >= 0);\r\n+          Check(Batch.Delete(19) >= 0);\r\n+          CheckEqual(Server.Orm.BatchSend(Batch, IDs), HTTP_SUCCESS);\r\n+          CheckEqual(length(IDs), 21);\r\n+          for i := 0 to 17 do\r\n+            CheckEqual(IDs[i], HTTP_SUCCESS);\r\n+          CheckEqual(IDs[18], HTTP_NOTMODIFIED);\r\n+          CheckEqual(IDs[19], HTTP_NOTMODIFIED);\r\n+          CheckEqual(IDs[20], HTTP_SUCCESS);\r\n+        finally\r\n+          Batch.Free;\r\n+        end;\r\n+        CheckEqual(Server.Orm.TableRowCount(TOrmBatchDelete), 70);\r\n+        // native rollback-on-error stops at the failure (no native undo log)\r\n+        Batch := TRestBatch.Create(Server.Orm, TOrmBatchDelete, 100,\r\n+          [boExtendedJson, boRollbackOnError]);\r\n+        try\r\n+          for i := 80 to 96 do\r\n+            Check(Batch.Delete(i) >= 0);\r\n+          Check(Batch.Delete(9999) >= 0);\r\n+          Check(Batch.Delete(97) >= 0);\r\n+          Check(Server.Orm.BatchSend(Batch, IDs) <> HTTP_SUCCESS);\r\n+        finally\r\n+          Batch.Free;\r\n+        end;\r\n+        for i := 80 to 96 do\r\n+          Check(not Server.Orm.MemberExists(TOrmBatchDelete, i));\r\n+        Check(Server.Orm.MemberExists(TOrmBatchDelete, 97));\r\n+        CheckEqual(Server.Orm.TableRowCount(TOrmBatchDelete), 53);\r\n+      finally\r\n+        Rec.Free;\r\n+      end;\r\n+    finally\r\n+      Server.Free;\r\n+    end;\r\n+  finally\r\n+    Model.Free;\r\n+  end;\r\n+end;\r\n+\r\n procedure TTestOrmCore._TRestServerFullMemory;\r\n var\r\n   Model: TOrmModel;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "tests",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests"
+      ],
+      "units": [],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "7c8699c24b69263c90f2325bc1e6d34ab3214b25",
+      "short_sha": "7c8699c2",
+      "subject": "orm: faster Batch deletion of our in-memory engine",
+      "body": "- grouped DELETE e.g. on a direct TRestStorageInMemory table",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-19T16:02:40Z",
+      "url": "https://github.com/synopse/mORMot2/commit/7c8699c24b69263c90f2325bc1e6d34ab3214b25",
+      "parents": [
+        "481c46de3afd3bb1557dd205e21758efcd09d6a5"
+      ],
+      "stats": {
+        "additions": 181,
+        "deletions": 3,
+        "files": 4
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18867\n+18868",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18867'\r\n+'2.4.18868'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/orm/mormot.orm.server.pas",
+          "status": "modified",
+          "additions": 123,
+          "deletions": 1,
+          "patch": "@@ -125,6 +125,13 @@   TRestOrmServer = class(TRestOrm, IRestOrmServer)\n       const FieldName: RawUtf8; Increment: Int64): boolean; override;\r\n     function EngineBatchSend(Table: TOrmClass; var Data: RawUtf8;\r\n        var Results: TIDDynArray; ExpectedResultsCount: integer): integer; override;\r\n+    /// allow grouped DELETE e.g. on a direct TRestStorageInMemory table\r\n+    // - default is false; standard native and SQLite3 servers return true\r\n+    // - override to return false if custom validation, EngineDelete(),\r\n+    // InternalUpdateEvent(), AfterDeleteForceCoherency() or record destruction\r\n+    // requires per-row execution or observes intermediate table states\r\n+    // - the batch dispatcher checks the usual ORM constraints separately\r\n+    function CanBulkBatchDelete(TableModelIndex: integer): boolean; virtual;\r\n   public\r\n     /// virtual abstract methods which will perform CRUD operations on the main DB\r\n     function MainEngineAdd(TableModelIndex: integer;\r\n@@ -516,6 +523,7 @@   TRestOrmServerBatchSend = class\n     fCounts: array[TRestBatchEncoding] of cardinal;\r\n     fTimer: TPrecisionTimer;\r\n     fErrorMessage: RawUtf8;\r\n+    fDeleteRunSkipUntil: PUtf8Char; // failed lookahead: avoid rescanning the run\r\n     procedure AutomaticTransactionBegin;\r\n     procedure AutomaticCommit;\r\n     procedure ExecuteValueCheckIfRestChange;\r\n@@ -525,6 +533,7 @@   TRestOrmServerBatchSend = class\n     procedure ParseCommand;\r\n     procedure ParseValue;\r\n     function ExecuteValue: boolean;\r\n+    function TryExecuteDeleteRun: boolean;\r\n     procedure ParseEnding;\r\n     procedure OnError(E: Exception);\r\n     procedure DoLog;\r\n@@ -1234,6 +1243,11 @@ function TRestOrmServer.EngineUpdateFieldIncrement(TableModelIndex: integer;\n       ID, FieldName, Increment);\r\n end;\r\n \r\n+function TRestOrmServer.CanBulkBatchDelete(TableModelIndex: integer): boolean;\r\n+begin\r\n+  result := false; // engines must explicitly support grouped deletion\r\n+end;\r\n+\r\n function TRestOrmServer.EngineBatchSend(Table: TOrmClass;\r\n   var Data: RawUtf8; var Results: TIDDynArray;\r\n   ExpectedResultsCount: integer): integer;\r\n@@ -2248,6 +2262,112 @@ procedure TRestOrmServerBatchSend.ParseEnding;\n       '%.EngineBatchSend(%): Missing }', [self, fTable]);\r\n end;\r\n \r\n+function TRestOrmServerBatchSend.TryExecuteDeleteRun: boolean;\r\n+const\r\n+  MAX_DELETE_RUN = 4096; // bound temporary memory and storage lock duration\r\n+var\r\n+  ids: TIDDynArray;\r\n+  firstID, id: TID;\r\n+  p, q, after: PUtf8Char;\r\n+  n, digits, limit, i: PtrInt;\r\n+begin\r\n+  result := false;\r\n+  if (fParse.EndOfObject <> ',') or\r\n+     (fParse.Json = nil) or\r\n+     (PtrUInt(fParse.Json) <= PtrUInt(fDeleteRunSkipUntil)) or\r\n+     (fRunningBatchRest <> nil) or\r\n+     (fRunStatic = nil) or\r\n+     (fRunStatic.ClassType <> TRestStorageInMemory) or\r\n+     (TRestStorageInMemory(fRunStatic).Owner <> fOrm) or\r\n+     (TRestStorageInMemory(fRunStatic).StoredClass <> fRunTable) or\r\n+     not fOrm.CanBulkBatchDelete(fRunTableIndex) or\r\n+     (fOrm.Model.RecordReferences <> nil) or\r\n+     fOrm.InternalUpdateEventNeeded(oeDelete, fRunTableIndex) or\r\n+     ((fOrm.fCache <> nil) and fOrm.fCache.IsCached(fRunTable)) then\r\n+    exit;\r\n+  // ExecuteValue already started the transaction and accounted for this row.\r\n+  limit := MAX_DELETE_RUN;\r\n+  if (fRowCountPerTrans <> 0) and\r\n+     (fRowCountPerTrans - fRowCountPerCurrTrans < cardinal(limit - 1)) then\r\n+    limit := fRowCountPerTrans - fRowCountPerCurrTrans + 1;\r\n+  if limit < 16 then\r\n+    exit;\r\n+  p := fParse.Json;\r\n+  // only optimize the compact \"DELETE\",id1,id2,... representation\r\n+  q := p;\r\n+  while q^ in [#1..' '] do\r\n+    inc(q);\r\n+  if not (q^ in ['1'..'9']) then\r\n+    exit;\r\n+  SetLength(ids, 16);\r\n+  firstID := fValueID;\r\n+  ids[0] := firstID;\r\n+  n := 1;\r\n+  after := p;\r\n+  try\r\n+    while n < limit do\r\n+    begin\r\n+      q := p;\r\n+      while q^ in [#1..' '] do\r\n+        inc(q);\r\n+      if not (q^ in ['1'..'9']) then\r\n+        break;\r\n+      id := 0;\r\n+      digits \n... [truncated, 2358 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/orm/mormot.orm.sqlite3.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 0,
+          "patch": "@@ -300,6 +300,7 @@   TRestOrmServerDB = class(TRestOrmServer)\n     function MainEngineUpdate(TableModelIndex: integer; ID: TID;\r\n       const SentData: RawUtf8): boolean; override;\r\n     function MainEngineDelete(TableModelIndex: integer; ID: TID): boolean; override;\r\n+    function CanBulkBatchDelete(TableModelIndex: integer): boolean; override;\r\n     function MainEngineDeleteWhere(TableModelIndex: integer;\r\n       const SqlWhere: RawUtf8; const IDs: TIDDynArray): boolean; override;\r\n     function MainEngineRetrieveBlob(TableModelIndex: integer; aID: TID;\r\n@@ -1604,6 +1605,11 @@ procedure TRestOrmServerDB.CreateMissingTables(user_version: cardinal;\n   end;\r\n end;\r\n \r\n+function TRestOrmServerDB.CanBulkBatchDelete(TableModelIndex: integer): boolean;\r\n+begin\r\n+  result := true;\r\n+end;\r\n+\r\n function TRestOrmServerDB.MainEngineDelete(TableModelIndex: integer;\r\n   ID: TID): boolean;\r\n begin\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/orm/mormot.orm.storage.pas",
+          "status": "modified",
+          "additions": 44,
+          "deletions": 0,
+          "patch": "@@ -795,6 +795,11 @@   TRestStorageInMemory = class(TRestStorageTOrm)\n       BlobField: PRttiProp; const BlobData: RawBlob): boolean; override;\r\n     function EngineDeleteWhere(TableModelIndex: integer; const SqlWhere: RawUtf8;\r\n       const IDs: TIDDynArray): boolean; override;\r\n+    /// try to delete a run of distinct, authorized batch IDs in one pass\r\n+    // - caller must ensure no server-level per-row side effects are required\r\n+    // - records are finalized in physical array order, not request order\r\n+    // - false means no mutation: caller should execute the original sequence\r\n+    function TryBatchDelete(IDs: PInt64Array; DeleteCount: PtrInt): boolean;\r\n     function EngineExecute(const aSql: RawUtf8): boolean; override;\r\n   public\r\n     /// initialize the table storage data, reading it from a file if necessary\r\n@@ -2691,6 +2696,45 @@ function TRestStorageInMemory.EngineDeleteWhere(TableModelIndex: integer;\n   end;\r\n end;\r\n \r\n+function TRestStorageInMemory.TryBatchDelete(IDs: PInt64Array;\r\n+  DeleteCount: PtrInt): boolean;\r\n+var\r\n+  ndx: TIntegerDynArray;\r\n+  i: PtrInt;\r\n+begin\r\n+  result := false;\r\n+  if (DeleteCount < 16) or\r\n+     (ClassType <> TRestStorageInMemory) or\r\n+     (fOwner = nil) then\r\n+    exit;\r\n+  StorageLock(false {$ifdef DEBUGSTORAGELOCK}, 'TryBatchDelete' {$endif});\r\n+  try\r\n+    if (DeleteCount > fCount) or\r\n+       (fTrackChangesFieldBitsOffset <> 0) or\r\n+       (fStoredClassRecordProps.RecordVersionField <> nil) or\r\n+       fOwner.InternalUpdateEventNeeded(oeDelete, fStoredClassProps.TableIndex) then\r\n+      exit;\r\n+    SetLength(ndx, DeleteCount);\r\n+    for i := 0 to DeleteCount - 1 do\r\n+    begin\r\n+      ndx[i] := IDToIndex(IDs[i]);\r\n+      if ndx[i] < 0 then\r\n+        exit;\r\n+    end;\r\n+    QuickSortInteger(pointer(ndx), 0, DeleteCount - 1);\r\n+    // a duplicate DELETE must fail individually, unlike DELETE WHERE\r\n+    if DeduplicateIntegerSorted(pointer(ndx), DeleteCount - 1) <> DeleteCount - 1 then\r\n+      exit;\r\n+    // preserve the same change-generation increment as individual EngineDelete\r\n+    if fStorageLockShouldIncreaseOwnerInternalState then\r\n+      inc(fOwner.InternalState, DeleteCount);\r\n+    DeleteSeveral(pointer(ndx), DeleteCount);\r\n+    result := true;\r\n+  finally\r\n+    StorageUnLock;\r\n+  end;\r\n+end;\r\n+\r\n function TRestStorageInMemory.EngineExecute(const aSql: RawUtf8): boolean;\r\n begin\r\n   result := false; // no arbitrary SQL execution: SELECT via EngineList()\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.memserver.pas",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 0,
+          "patch": "@@ -72,6 +72,7 @@   TRestOrmServerFullMemory = class(TRestOrmServer)\n     procedure SetBinaryFile(aBinaryFile: boolean);\r\n   public\r\n     function GetStorage(aTable: TOrmClass): TRestStorageInMemory;\r\n+    function CanBulkBatchDelete(TableModelIndex: integer): boolean; override;\r\n     /// overridden methods which will call fStaticData[TableModelIndex] directly\r\n     // without the TRestOrmServer overhead\r\n     function EngineAdd(TableModelIndex: integer; const SentData: RawUtf8): TID; override;\r\n@@ -569,6 +570,11 @@ function TRestOrmServerFullMemory.EngineUpdate(TableModelIndex: integer; ID: TID\n   result := fStaticData[TableModelIndex].EngineUpdate(TableModelIndex, ID, SentData);\r\n end;\r\n \r\n+function TRestOrmServerFullMemory.CanBulkBatchDelete(TableModelIndex: integer): boolean;\r\n+begin\r\n+  result := true;\r\n+end;\r\n+\r\n function TRestOrmServerFullMemory.EngineDelete(TableModelIndex: integer;\r\n   ID: TID): boolean;\r\n begin\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "performance",
+        "severity": "low"
+      },
+      "areas": [
+        "ORM",
+        "REST"
+      ],
+      "units": [
+        "mormot.orm.server",
+        "mormot.orm.sqlite3",
+        "mormot.orm.storage",
+        "mormot.rest.memserver"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "481c46de3afd3bb1557dd205e21758efcd09d6a5",
+      "short_sha": "481c46de",
+      "subject": "orm: faster TRestStorageInMemory.EngineDeleteWhere",
+      "body": "- using the new DeleteSeveral() TDynArray method",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-19T16:00:04Z",
+      "url": "https://github.com/synopse/mORMot2/commit/481c46de3afd3bb1557dd205e21758efcd09d6a5",
+      "parents": [
+        "c6a3f5277f90ac48ae695c935b0062e46b368f13"
+      ],
+      "stats": {
+        "additions": 69,
+        "deletions": 10,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18866\n+18867",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18866'\r\n+'2.4.18867'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/orm/mormot.orm.storage.pas",
+          "status": "modified",
+          "additions": 67,
+          "deletions": 8,
+          "patch": "@@ -766,6 +766,8 @@   TRestStorageInMemory = class(TRestStorageTOrm)\n     procedure ComputeStateAfterLoad(loadstart: Int64; binary: boolean);\r\n     procedure SetBinaryFile(aBinary: boolean);\r\n     procedure GetJsonValuesEvent(aDest: pointer; aRec: TOrm; aIndex: integer);\r\n+    // locked, sorted unique indexes, no per-row notifications\r\n+    procedure DeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt);\r\n     function IDToIndexSorted(ID: TID; Strict: boolean): PtrInt;\r\n     function FindWhereComplex(Stmt: TSelectStatement;\r\n       const OnFind: TOnFindWhereEqual; Dest: pointer; out Found: PtrInt): boolean;\r\n@@ -2602,30 +2604,87 @@ function TRestStorageInMemory.DeleteOne(aIndex: integer): boolean;\n   end;\r\n end;\r\n \r\n+procedure TRestStorageInMemory.DeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt);\r\n+var\r\n+  map: TIntegerDynArray;\r\n+  i, f: PtrInt;\r\n+  rehash, maxDeleted: boolean;\r\n+begin\r\n+  // fast mapped-oriented bulk deletion\r\n+  maxDeleted := false;\r\n+  if fUnSortedID then\r\n+    for i := 0 to DeleteCount - 1 do\r\n+      if fValue[Indexes[i]].IDValue = fMaxID then\r\n+      begin\r\n+        maxDeleted := true;\r\n+        break;\r\n+      end;\r\n+  // heuristic: rebuild for dense deletions (> 10% of rows)\r\n+  rehash := DeleteCount > fCount div 10;\r\n+  if not rehash then\r\n+  begin\r\n+    // share one mapping for all hashers (nil for a contiguous range)\r\n+    fValues.DynArray^.BuildDeleteMap(Indexes, DeleteCount, map);\r\n+    for f := 0 to high(fUnique) do\r\n+      fUnique[f].Hasher.HashDeleteSeveral(Indexes, DeleteCount, pointer(map));\r\n+    fValues.Hasher.HashDeleteSeveral(Indexes, DeleteCount, pointer(map));\r\n+  end;\r\n+  // all hashers have finished accessing the original items\r\n+  fValues.DynArray^.DeleteSeveral(Indexes, DeleteCount);\r\n+  if rehash then\r\n+  begin\r\n+    fValues.ForceReHash;\r\n+    for f := 0 to high(fUnique) do\r\n+      fUnique[f].Hasher.ForceReHash;\r\n+  end;\r\n+  if fCount = 0 then\r\n+  begin\r\n+    fMaxID := 0;\r\n+    fUnSortedID := false;\r\n+  end\r\n+  else if not fUnSortedID then\r\n+    fMaxID := fValue[fCount - 1].IDValue\r\n+  else if maxDeleted then\r\n+    fMaxID := FindMaxID(pointer(fValue), fCount);\r\n+  fModified := true;\r\n+end;\r\n+\r\n function TRestStorageInMemory.EngineDeleteWhere(TableModelIndex: integer;\r\n   const SqlWhere: RawUtf8; const IDs: TIDDynArray): boolean;\r\n var\r\n   ndx: TIntegerDynArray;\r\n   n, i: PtrInt;\r\n begin\r\n   // RecordCanBeUpdated() has already been called\r\n-  result := false;\r\n   n := length(IDs);\r\n+  result := n = 0;\r\n+  if result then\r\n+    exit;\r\n   SetLength(ndx, n);\r\n-  dec(n);\r\n   StorageLock(true {$ifdef DEBUGSTORAGELOCK}, 'EngineDeleteWhere' {$endif});\r\n   try\r\n-    for i := 0 to n do\r\n+    for i := 0 to n - 1 do\r\n     begin\r\n       ndx[i] := IDToIndex(IDs[i]);\r\n       if ndx[i] < 0 then\r\n         exit;\r\n     end;\r\n-    QuickSortInteger(pointer(ndx), 0, n); // slightly faster in reverse order\r\n-    for i := n downto 0 do\r\n-      if (i = n) or\r\n-         (ndx[i] <> ndx[i + 1]) then // ignore duplicate IDs\r\n-        DeleteOne(ndx[i]);\r\n+    // sort and ignore duplicate IDs in-place\r\n+    if n > 1 then\r\n+    begin\r\n+      dec(n);\r\n+      QuickSortInteger(pointer(ndx), 0, n);\r\n+      n := DeduplicateIntegerSorted(pointer(ndx), n) + 1;\r\n+    end;\r\n+    // keep the per-row path for small deletes, notifications and change tracking\r\n+    if (n < 16) or\r\n+       (fTrackChangesFieldBitsOffset <> 0) or\r\n+       ((fOwner <> nil) and\r\n+        fOwner.InternalUpdateEventNeeded(oeDelete, fStoredClassProps.TableIndex)) then\r\n+      for i := n - 1 downto 0 do\r\n+        DeleteOne(ndx[i])\r\n+    else\r\n+      DeleteSeveral(pointer(ndx), n);\r\n     result := true;\r\n   finally\r\n     StorageUnLock;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "performance",
+        "severity": "medium"
+      },
+      "areas": [
+        "ORM"
+      ],
+      "units": [
+        "mormot.orm.storage"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "c6a3f5277f90ac48ae695c935b0062e46b368f13",
+      "short_sha": "c6a3f527",
+      "subject": "core: new TDynArray[Hashed].DeleteSeveral methods",
+      "body": "- to implement bulk deletion with delayed of (one or several) hash indexes computation",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-19T15:57:34Z",
+      "url": "https://github.com/synopse/mORMot2/commit/c6a3f5277f90ac48ae695c935b0062e46b368f13",
+      "parents": [
+        "ca0b55c22d1ce8874351be9e91e7336460ffd8b7"
+      ],
+      "stats": {
+        "additions": 211,
+        "deletions": 5,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.data.pas",
+          "status": "modified",
+          "additions": 209,
+          "deletions": 3,
+          "patch": "@@ -1125,6 +1125,17 @@   TDynArray = record\n     // - the deleted element is finalized if necessary\r\n     // - this method will recognize T*ObjArray types and free all instances\r\n     function Delete(aIndex: PtrInt): boolean;\r\n+    /// stable deletion of strictly increasing original zero-based indexes\r\n+    // - caller ensures 0 <= DeleteCount <= Count and strictly increasing\r\n+    // in-range Indexes (non-nil if DeleteCount > 0) not aliasing the array\r\n+    // - no index validation is performed; zero DeleteCount is a no-op\r\n+    function DeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt): PtrInt;\r\n+    /// prepare an encoded old-to-new mapping for several independent hashers\r\n+    // - same unchecked Indexes/DeleteCount contract as DeleteSeveral()\r\n+    // - Map[0]=0; Map[old index+1]=new index+1 or 0 if deleted\r\n+    // - for a contiguous range Map=nil: no allocation or mapping is needed\r\n+    procedure BuildDeleteMap(Indexes: PIntegerArray; DeleteCount: PtrInt;\r\n+      var Map: TIntegerDynArray);\r\n     /// move one item from one position to another in the dynamic array\r\n     function Move(OldIndex, NewIndex: PtrInt): boolean;\r\n     /// search for an element inside the dynamic array using RTTI\r\n@@ -1706,7 +1717,8 @@   TDynArrayHasher = record\n       {$ifdef HASINLINE}inline;{$endif}\r\n     procedure RaiseNoHasher;\r\n     procedure HashAdd(aHashCode: cardinal; var result: PtrInt);\r\n-    procedure HashDelete(aArrayIndex, aHashTableIndex: PtrInt; aHashCode: cardinal);\r\n+    procedure HashDelete(aArrayIndex, aHashTableIndex: PtrInt; aHashCode: cardinal;\r\n+      aAdjust: boolean = true);\r\n     function RaiseFatalCollision(const caller: ShortString; aHashCode: cardinal): PtrInt;\r\n     procedure HashTableInit(aHasher: THasher);\r\n     function FindAfterGrow(const aHashCode: cardinal): PtrInt;\r\n@@ -1755,6 +1767,15 @@   TDynArrayHasher = record\n     // actually move the data in the associated TDynArray and adjust hash indexes\r\n     // - caller should eventuall call TDynArray.Delete() with the returned result\r\n     function FindBeforeDelete(Item: pointer): PtrInt;\r\n+    /// remove several original indexes and adjust surviving hash slots once\r\n+    // - requires a fully indexed array with unique keys (like ORM ID/UNIQUE)\r\n+    // - same unchecked Indexes/DeleteCount contract as TDynArray.DeleteSeveral\r\n+    // - call for each hasher BEFORE the matching TDynArray.DeleteSeveral\r\n+    // - Map as prepared by TDynArray.BuildDeleteMap, shared across hashers;\r\n+    // nil only for a contiguous range (including tail)\r\n+    // - no intervening lookup/mutation; callbacks/destructors must not raise\r\n+    procedure HashDeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt;\r\n+      Map: PIntegerArray);\r\n     /// full computation of the internal hash table\r\n     // - to be called after items have been manually updated - e.g. after Clear\r\n     // - by default, will re-hash the values without comparing them - but you\r\n@@ -1984,6 +2005,11 @@   TDynArrayHashed = record\n     // - it won't call slow ForceReHash but refresh the hash table as needed\r\n     function FindHashedAndDelete(const Item; FillDeleted: pointer = nil;\r\n       noDeleteEntry: boolean = false): PtrInt;\r\n+    /// delete several items from this hashed dynamic array at once\r\n+    // - indexes should be valid, sorted in ascending order, with no duplicates\r\n+    // - much faster than repeated Delete() calls for large arrays\r\n+    function DeleteSeveral(Indexes: PIntegerArray; DeleteCount: PtrInt;\r\n+      aRehash: boolean = true): PtrInt;\r\n     /// search for an element value inside the dynamic array without hashing\r\n     // - is preferred to Find(), since EventCompare would be used if defined\r\n     // - Item should be of the type expected by Compare/EventCompare (no need\r\n@@ -6785,6 +6811,78 @@ function TDynArray.Delete(aIndex: PtrInt): boolean;\n   result := true;\r\n end;\r\n \r\n+procedure TDynArray.BuildDeleteMap(Indexes: PIntegerArray; DeleteCount: PtrInt;\r\n+  var Map: TIntegerDynArray\n... [truncated, 6634 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-18865\n+18866",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.18865'\r\n+'2.4.18866'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "medium"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.data"
+      ],
+      "pr": null,
+      "is_merge": false
+    }
+  ]
+}
