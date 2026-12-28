@@ -1,0 +1,1421 @@
+{
+  "schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-27",
+  "edition_title": {
+    "en": "PostgreSQL callbacks get the right results after SQL errors",
+    "fr": "Après une erreur SQL, les rappels PostgreSQL reçoivent les bons résultats",
+    "zh": "SQL 出错后 PostgreSQL 回调仍能收到对应结果",
+    "ru": "После ошибки SQL обработчики PostgreSQL получают свои результаты"
+  },
+  "intro": {
+    "en": "A failed PostgreSQL statement could leave its result for the next callback. SQLite users also have two different paths to check: cached reads after SynDB writes and binary exports of expressions that mix integers and fractions.",
+    "fr": "Une requête PostgreSQL en échec pouvait laisser son résultat au rappel suivant. Sous SQLite, vérifiez les lectures en cache après écriture SynDB et les exports binaires mêlant entiers et décimaux.",
+    "zh": "失败的 PostgreSQL 语句可能把结果留给下一次回调。SQLite 用户还需检查 SynDB 写入后的缓存读取，以及混合整数和小数的表达式二进制导出。",
+    "ru": "После ошибки PostgreSQL результат мог достаться следующему обработчику. В SQLite проверьте чтение из кеша после записи SynDB и двоичный экспорт выражений с целыми и дробными значениями."
+  },
+  "tldr": {
+    "en": [
+      "Per-request sync isolates SQL failures, but losing the connection still requires a new async engine.",
+      "SQLite table copies bind per value automatically; binary exports require PreserveRowColumnTypes for this behavior.",
+      "SynDB writes now invalidate cached JSON on a shared TSqlDataBase.",
+      "A rejected BEGIN no longer blocks another attempt by the same ORM client.",
+      "FPC on Linux x86-64 now receives Currency results from fake interfaces via x87 ST(0)."
+    ],
+    "fr": [
+      "La synchronisation individuelle isole les erreurs SQL, mais une déconnexion impose encore un nouveau moteur asynchrone.",
+      "Les copies SQLite lient chaque valeur automatiquement ; en sortie binaire, il faut activer PreserveRowColumnTypes.",
+      "Les écritures SynDB invalident le JSON en cache sur une TSqlDataBase partagée.",
+      "Un BEGIN refusé ne bloque plus une nouvelle tentative du même client ORM.",
+      "Sous Linux x86-64, FPC reçoit désormais les résultats Currency des interfaces simulées via x87 ST(0)."
+    ],
+    "zh": [
+      "逐请求同步可隔离 SQL 错误，但断线后仍需新建异步引擎。",
+      "SQLite 表复制自动按值绑定；二进制导出需启用 PreserveRowColumnTypes。",
+      "SynDB 写入现在使共享 TSqlDataBase 上的 JSON 缓存失效。",
+      "BEGIN 被拒绝后同一 ORM 客户端可重试。",
+      "Linux x86-64 上的 FPC 现在通过 x87 ST(0) 接收模拟接口的 Currency 结果。"
+    ],
+    "ru": [
+      "Отдельная синхронизация изолирует ошибки SQL, но после обрыва нужен новый асинхронный движок.",
+      "Копирование SQLite автоматически учитывает тип значения, а для двоичного экспорта нужен PreserveRowColumnTypes.",
+      "Записи SynDB теперь сбрасывают кеш JSON общей TSqlDataBase.",
+      "После отказа BEGIN тот же клиент ORM может повторить попытку.",
+      "FPC в Linux x86-64 теперь получает Currency от имитированных интерфейсов через x87 ST(0)."
+    ]
+  },
+  "risk_level": "act-now",
+  "upgrade_advice": {
+    "en": "Take the full batch through 2.4.19090. Test a failed PostgreSQL request followed by a valid one, then a disconnect. Check shared SQLite reads before enabling per-row binary types. No later fixes are listed for these commits.",
+    "fr": "Prenez le lot complet jusqu’à 2.4.19090. Testez une erreur PostgreSQL suivie d’une requête valide, puis une déconnexion. Vérifiez les lectures SQLite partagées avant d’activer les types par ligne en binaire. Aucun correctif ultérieur n’est indiqué pour ces commits.",
+    "zh": "建议采用截至 2.4.19090 的整批更改。测试 PostgreSQL 请求失败后执行有效请求，再测试断线。启用二进制逐行类型前检查 SQLite 共享读取。这些提交未列出后续修复。",
+    "ru": "Возьмите весь набор до 2.4.19090. Проверьте успешный запрос PostgreSQL после ошибки, затем обрыв связи. Проверьте общее чтение SQLite до включения типов по строкам в двоичном формате. Для этих коммитов более поздние исправления не указаны."
+  },
+  "themes": [
+    {
+      "title": {
+        "en": "PostgreSQL recovery",
+        "fr": "Reprise PostgreSQL",
+        "zh": "PostgreSQL 恢复",
+        "ru": "Восстановление PostgreSQL"
+      },
+      "summary": {
+        "en": "Per-request sync isolates SQL failures, but losing the connection still requires a new async engine.",
+        "fr": "La synchronisation individuelle isole les erreurs SQL, mais une déconnexion impose encore un nouveau moteur asynchrone.",
+        "zh": "逐请求同步可隔离 SQL 错误，但断线后仍需新建异步引擎。",
+        "ru": "Отдельная синхронизация изолирует ошибки SQL, но после обрыва нужен новый асинхронный движок."
+      },
+      "shas": [
+        "4cb8d5c1a493ba7855f6511ab770b128e57413b4",
+        "16b0e10879ead6401d074ac422c477ae7be461da",
+        "14ce8aa1a3e3424b331002381cbb1278242ab84d",
+        "deafe3875277c8e59272a6d037722d3cdf7108fa"
+      ]
+    },
+    {
+      "title": {
+        "en": "Mixed SQLite values",
+        "fr": "Valeurs SQLite hétérogènes",
+        "zh": "SQLite 混合类型",
+        "ru": "Разные типы SQLite"
+      },
+      "summary": {
+        "en": "SQLite table copies bind per value automatically; binary exports require PreserveRowColumnTypes for this behavior.",
+        "fr": "Les copies SQLite lient chaque valeur automatiquement ; en sortie binaire, il faut activer PreserveRowColumnTypes.",
+        "zh": "SQLite 表复制自动按值绑定；二进制导出需启用 PreserveRowColumnTypes。",
+        "ru": "Копирование SQLite автоматически учитывает тип значения, а для двоичного экспорта нужен PreserveRowColumnTypes."
+      },
+      "shas": [
+        "abc435dbec8c744135cd43c464ad5b4f742cb8f7",
+        "c537951dea2a3b000c1517655cdcbf39a66c976e",
+        "304a0424851fa12c10bef18fbc74a26e473676df"
+      ]
+    },
+    {
+      "title": {
+        "en": "Shared SQLite reads",
+        "fr": "Lectures SQLite partagées",
+        "zh": "SQLite 共享读取",
+        "ru": "Общее чтение SQLite"
+      },
+      "summary": {
+        "en": "SynDB writes now invalidate cached JSON on a shared TSqlDataBase.",
+        "fr": "Les écritures SynDB invalident le JSON en cache sur une TSqlDataBase partagée.",
+        "zh": "SynDB 写入现在使共享 TSqlDataBase 上的 JSON 缓存失效。",
+        "ru": "Записи SynDB теперь сбрасывают кеш JSON общей TSqlDataBase."
+      },
+      "shas": [
+        "9fe012f9224034790c9a1b191de3f94f3bace5b1",
+        "ded2de705ec6caf39bf2c5956aa5f61d85f660bc"
+      ]
+    },
+    {
+      "title": {
+        "en": "Transaction ownership",
+        "fr": "Gestion des transactions",
+        "zh": "事务归属",
+        "ru": "Владение транзакцией"
+      },
+      "summary": {
+        "en": "A rejected BEGIN no longer blocks another attempt by the same ORM client.",
+        "fr": "Un BEGIN refusé ne bloque plus une nouvelle tentative du même client ORM.",
+        "zh": "BEGIN 被拒绝后同一 ORM 客户端可重试。",
+        "ru": "После отказа BEGIN тот же клиент ORM может повторить попытку."
+      },
+      "shas": [
+        "865958393c70fed4c2d9f7f666800a67e3c83453",
+        "152183b41c9261c8cba717b30f41a4db9756c857",
+        "c6a6b440e984031cecdf43615a53fcc3c3bca2bb",
+        "f6b60ba181a683baa341f1765d4119a039e6ade2"
+      ]
+    },
+    {
+      "title": {
+        "en": "Currency across service calls",
+        "fr": "Currency dans les appels de service",
+        "zh": "服务调用中的 Currency",
+        "ru": "Currency в вызовах служб"
+      },
+      "summary": {
+        "en": "FPC on Linux x86-64 now receives Currency results from fake interfaces via x87 ST(0).",
+        "fr": "Sous Linux x86-64, FPC reçoit désormais les résultats Currency des interfaces simulées via x87 ST(0).",
+        "zh": "Linux x86-64 上的 FPC 现在通过 x87 ST(0) 接收模拟接口的 Currency 结果。",
+        "ru": "FPC в Linux x86-64 теперь получает Currency от имитированных интерфейсов через x87 ST(0)."
+      },
+      "shas": [
+        "2eeec0bb10bc56f3776c004529b70a73c182b85f",
+        "4ee14309de1d3ea288f8c70b870ec98c96ffb9d8"
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "sha": "bd4d0948b4a0f2fe57cf2b19836a887471584db7",
+      "headline": {
+        "en": "Test exceptions count as failures",
+        "fr": "Les exceptions de test comptent comme échecs",
+        "zh": "测试异常计为失败",
+        "ru": "Исключения тестов учитываются как ошибки"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "TSynTests.Run increments both assertion counters on exceptions.",
+        "fr": "TSynTests.Run incrémente les deux compteurs d’assertions en cas d’exception.",
+        "zh": "TSynTests.Run 在异常时递增两个断言计数器。",
+        "ru": "TSynTests.Run при исключении увеличивает оба счётчика проверок."
+      },
+      "impact": {
+        "en": "A thrown exception now changes the failed assertion total.",
+        "fr": "Une exception modifie désormais le nombre d’assertions en échec.",
+        "zh": "抛出异常会改变失败断言总数。",
+        "ru": "Исключение теперь меняет число неудачных проверок."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.test"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "deafe3875277c8e59272a6d037722d3cdf7108fa",
+      "headline": {
+        "en": "Only −1 marks an invalid libpq socket",
+        "fr": "Seul −1 signale une socket libpq invalide",
+        "zh": "只有 −1 表示 libpq 套接字无效",
+        "ru": "Только −1 означает неверный сокет libpq"
+      },
+      "category": "refactor",
+      "severity": "low",
+      "what_changed": {
+        "en": "The PostgreSQL driver tests PQ.socket against −1 instead of checking its sign.",
+        "fr": "Le pilote PostgreSQL compare PQ.socket à −1 au lieu de tester son signe.",
+        "zh": "PostgreSQL 驱动将 PQ.socket 与 −1 比较，不再检查符号。",
+        "ru": "Драйвер PostgreSQL сравнивает PQ.socket с −1 вместо проверки знака."
+      },
+      "impact": {
+        "en": "Other negative integer values no longer signal disconnection.",
+        "fr": "Les autres entiers négatifs ne signalent plus une déconnexion.",
+        "zh": "其他负整数不再表示断线。",
+        "ru": "Другие отрицательные числа больше не означают разрыв связи."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.postgres"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "d44710144738d53d6264374019613ca74270d72b",
+      "headline": {
+        "en": "Fixed argument objects keep the original values",
+        "fr": "Les objets corrigés préservent les arguments",
+        "zh": "修正参数对象时保留原值",
+        "ru": "Исправление объекта сохраняет аргументы"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "ArgsValuesAsDocVariant restores the array reference before building a new pdvObjectFixed object.",
+        "fr": "ArgsValuesAsDocVariant rétablit la référence au tableau avant de créer un objet pdvObjectFixed.",
+        "zh": "ArgsValuesAsDocVariant 先恢复数组引用，再构造新的 pdvObjectFixed 对象。",
+        "ru": "ArgsValuesAsDocVariant снова использует ссылку на массив перед созданием объекта pdvObjectFixed."
+      },
+      "impact": {
+        "en": "Mocks can still verify the supplied arguments after conversion.",
+        "fr": "Les mocks peuvent encore vérifier les arguments après conversion.",
+        "zh": "转换后模拟对象仍可验证传入参数。",
+        "ru": "После преобразования моки могут проверить исходные аргументы."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.data",
+        "mormot.core.interfaces"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "c3b4213f4af5e96cb6bc14b01449651d2f002724",
+      "headline": {
+        "en": "SOA tests exercise variant arguments",
+        "fr": "Les tests SOA couvrent les arguments variants",
+        "zh": "SOA 测试覆盖变体参数",
+        "ru": "Тесты SOA проверяют вариантные аргументы"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "MocksAndStubs adds variant conversions and an IntToTextVariant handler.",
+        "fr": "MocksAndStubs ajoute des conversions de variants et un gestionnaire IntToTextVariant.",
+        "zh": "MocksAndStubs 增加变体转换和 IntToTextVariant 处理程序。",
+        "ru": "MocksAndStubs добавляет преобразования вариантов и обработчик IntToTextVariant."
+      },
+      "impact": {
+        "en": "Only the SOA test suite changes, not service execution.",
+        "fr": "Seuls les tests SOA changent, pas l’exécution des services.",
+        "zh": "仅修改 SOA 测试，不改变服务执行。",
+        "ru": "Меняются только тесты SOA, не выполнение служб."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.soa.core"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "e274b4e57c807474808e1476b4c79de69b586af9",
+      "headline": {
+        "en": "JOP clears its TOML destination first",
+        "fr": "JOP initialise la destination TOML",
+        "zh": "JOP 先清零 TOML 目标",
+        "ru": "JOP обнуляет приёмник TOML"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "JOP calls ZeroClear on doc before passing it to TomlToVariant.",
+        "fr": "JOP appelle ZeroClear sur doc avant de le passer à TomlToVariant.",
+        "zh": "JOP 在将 doc 传给 TomlToVariant 前调用 ZeroClear。",
+        "ru": "JOP вызывает ZeroClear для doc перед передачей в TomlToVariant."
+      },
+      "impact": {
+        "en": "This avoids a potential access fault in the TOML tool path.",
+        "fr": "Cela évite un risque de violation d’accès dans le traitement TOML de l’outil.",
+        "zh": "这可避免工具处理 TOML 时潜在的访问冲突。",
+        "ru": "Это предотвращает возможную ошибку доступа при обработке TOML утилитой."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.tools.jop"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "96ac790c00a0484addf4ac44cbe1c70957a8739b",
+      "headline": {
+        "en": "BSON decoding respects the requested options",
+        "fr": "Le décodage BSON respecte les options",
+        "zh": "BSON 解码遵循指定选项",
+        "ru": "Декодирование BSON учитывает параметры"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "BsonToDoc forwards Option and BsonItemsToDocVariant checks _OPT_[Option].",
+        "fr": "BsonToDoc transmet Option et BsonItemsToDocVariant consulte _OPT_[Option].",
+        "zh": "BsonToDoc 传递 Option，BsonItemsToDocVariant 检查 _OPT_[Option]。",
+        "ru": "BsonToDoc передаёт Option, а BsonItemsToDocVariant проверяет _OPT_[Option]."
+      },
+      "impact": {
+        "en": "Name interning follows the selected model, not the destination state.",
+        "fr": "L’internage des noms suit le modèle choisi et non l’état de la destination.",
+        "zh": "名称驻留取决于所选模型，而非目标状态。",
+        "ru": "Интернирование имён зависит от модели, а не от состояния приёмника."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.nosql.bson"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "f9abec5782f16e11e96206773984e0278c73929b",
+      "headline": {
+        "en": "Argument names depend on direction",
+        "fr": "Les noms dépendent du sens des arguments",
+        "zh": "按参数方向选择名称",
+        "ru": "Имена зависят от направления аргументов"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "ArgsValuesAsDocVariant selects ArgsOutputName for outputs. Windows also tests the byte from CreateSymbolicLinkW against zero.",
+        "fr": "ArgsValuesAsDocVariant choisit ArgsOutputName en sortie. Windows compare aussi à zéro l’octet renvoyé par CreateSymbolicLinkW.",
+        "zh": "ArgsValuesAsDocVariant 为输出选择 ArgsOutputName。Windows 还将 CreateSymbolicLinkW 返回的字节与零比较。",
+        "ru": "ArgsValuesAsDocVariant выбирает ArgsOutputName для выхода. В Windows байт от CreateSymbolicLinkW сравнивается с нулём."
+      },
+      "impact": {
+        "en": "Output objects no longer use input labels. A nonzero link result means success.",
+        "fr": "Les objets de sortie ne reprennent plus les noms d’entrée. Un résultat non nul indique la création du lien.",
+        "zh": "输出对象不再使用输入名称；链接返回非零表示成功。",
+        "ru": "Выходные объекты не используют имена входов. Ненулевой результат создания ссылки означает успех."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.interfaces",
+        "mormot.core.os",
+        "mormot.core.variants"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "4ee14309de1d3ea288f8c70b870ec98c96ffb9d8",
+      "headline": {
+        "en": "Currency tests mix integer and double arguments",
+        "fr": "Les tests Currency combinent entier et double",
+        "zh": "Currency 测试混用整数和双精度参数",
+        "ru": "Тесты Currency сочетают целые и double"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "IPriceList.Price adds a double marker and a test service implementation.",
+        "fr": "IPriceList.Price ajoute un marqueur double et une implémentation de test.",
+        "zh": "IPriceList.Price 增加 double 标记和测试服务实现。",
+        "ru": "IPriceList.Price получает маркер double и тестовую реализацию службы."
+      },
+      "impact": {
+        "en": "Delphi Linux gains client and server ABI checks, not a production interface change.",
+        "fr": "Delphi Linux gagne des tests ABI client et serveur, sans changement d’interface en production.",
+        "zh": "Delphi Linux 增加客户端和服务端 ABI 检查，生产接口不变。",
+        "ru": "В Delphi Linux добавлены проверки ABI клиента и сервера без изменения рабочего интерфейса."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.soa.core"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "f6b60ba181a683baa341f1765d4119a039e6ade2",
+      "headline": {
+        "en": "Waiting writers wake on commit or rollback",
+        "fr": "Les écritures reprennent au commit ou au rollback",
+        "zh": "提交或回滚唤醒等待写入的线程",
+        "ru": "Фиксация или откат будит ожидающих записи"
+      },
+      "category": "performance",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TRestOrm registers contention under the write lock and waits outside it in slices of at most 100 ms.",
+        "fr": "TRestOrm inscrit l’attente sous verrou d’écriture puis attend hors verrou par tranches de 100 ms maximum.",
+        "zh": "TRestOrm 在写锁内登记争用，释放锁后每次最多等待 100 毫秒。",
+        "ru": "TRestOrm регистрирует конфликт под блокировкой записи и ждёт вне неё интервалами до 100 мс."
+      },
+      "impact": {
+        "en": "Commit and rollback wake waiters. Platforms without value waits still sleep for 1 ms per retry.",
+        "fr": "Commit et rollback réveillent les attentes. Sans attente sur valeur, chaque nouvel essai garde une pause de 1 ms.",
+        "zh": "提交和回滚会唤醒等待者。不支持按值等待的平台每次重试仍休眠 1 毫秒。",
+        "ru": "Фиксация и откат будят потоки. Без ожидания по значению остаётся пауза 1 мс на попытку."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.rest",
+        "mormot.rest.server"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TRestOrm.TransactionCanWrite",
+          "change": "added"
+        },
+        {
+          "symbol": "TRestOrm.WaitForTransactionChange",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "c6a6b440e984031cecdf43615a53fcc3c3bca2bb",
+      "headline": {
+        "en": "A failed SQLite BEGIN releases ORM ownership",
+        "fr": "Un échec de BEGIN libère la session ORM",
+        "zh": "SQLite BEGIN 失败时释放 ORM 所有权",
+        "ru": "Ошибка SQLite BEGIN освобождает сеанс ORM"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TRestOrmServerDB.TransactionBegin calls inherited RollBack on ESqlite3Exception before returning false.",
+        "fr": "TRestOrmServerDB.TransactionBegin appelle RollBack hérité sur ESqlite3Exception avant de renvoyer false.",
+        "zh": "TRestOrmServerDB.TransactionBegin 捕获 ESqlite3Exception 后调用继承的 RollBack，再返回 false。",
+        "ru": "TRestOrmServerDB.TransactionBegin при ESqlite3Exception вызывает унаследованный RollBack перед возвратом false."
+      },
+      "impact": {
+        "en": "A failed start no longer leaves the server tracking a phantom transaction.",
+        "fr": "Le serveur ne conserve plus de transaction fictive après un échec au démarrage.",
+        "zh": "启动失败后服务器不再保留虚假的事务状态。",
+        "ru": "После неудачного старта сервер не сохраняет фиктивную транзакцию."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.rad.ui.sql",
+        "mormot.orm.sqlite3"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TRestOrmServerDB.TransactionBegin",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "8d09ea09889c83df34907f5eaa0281f4e3e4daf1",
+      "headline": {
+        "en": "Windows link creation reads a one-byte result",
+        "fr": "Sous Windows, le résultat de création tient sur un octet",
+        "zh": "Windows 创建链接时读取单字节结果",
+        "ru": "Windows читает однобайтовый результат создания ссылки"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "FileSymLink corrects the width of the CreateSymbolicLinkW return type.",
+        "fr": "FileSymLink corrige la largeur du type de retour de CreateSymbolicLinkW.",
+        "zh": "FileSymLink 修正 CreateSymbolicLinkW 返回类型的宽度。",
+        "ru": "FileSymLink исправляет размер результата CreateSymbolicLinkW."
+      },
+      "impact": {
+        "en": "Failure without the required privilege is no longer mistaken for success.",
+        "fr": "Un échec faute de privilège n’est plus pris pour un succès.",
+        "zh": "权限不足导致的失败不再误报为成功。",
+        "ru": "Отказ из-за нехватки прав больше не принимается за успех."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.os"
+      ],
+      "api_changes": [
+        {
+          "symbol": "FileSymLink",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "d246ebd0a289335954ad3edcb67b119de2cc1591",
+      "headline": {
+        "en": "Integer conversions respect signed bounds",
+        "fr": "Les conversions respectent les limites signées",
+        "zh": "整数转换遵守有符号范围",
+        "ru": "Преобразования учитывают знаковые границы"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "VariantToTempUtf8 reads a cardinal for varLongWord. BSON narrows Int64 only within integer bounds.",
+        "fr": "VariantToTempUtf8 lit un cardinal pour varLongWord. BSON ne réduit un Int64 que dans les limites de integer.",
+        "zh": "VariantToTempUtf8 对 varLongWord 读取 cardinal。BSON 仅在 integer 范围内缩窄 Int64。",
+        "ru": "VariantToTempUtf8 читает cardinal для varLongWord. BSON сужает Int64 только в пределах integer."
+      },
+      "impact": {
+        "en": "Unused bytes cannot inflate text values, and BSON positives above High(integer) stay wide.",
+        "fr": "Les octets inutilisés ne gonflent plus le texte numérique et les valeurs BSON au-delà de High(integer) restent larges.",
+        "zh": "闲置字节不再增大文本数值，超过 High(integer) 的 BSON 正数保持宽类型。",
+        "ru": "Лишние байты не завышают число в тексте, а значения BSON выше High(integer) не сужаются."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.text",
+        "mormot.db.nosql.bson"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "be30be30b5ef91fbc63fb68dfa4b851d4809f288",
+      "headline": {
+        "en": "Link detection inspects the link itself",
+        "fr": "La détection examine le lien lui-même",
+        "zh": "链接检测检查链接本身",
+        "ru": "Проверка исследует саму ссылку"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "FileIsSymLink disables link following in both POSIX and Windows attribute calls.",
+        "fr": "FileIsSymLink désactive le suivi des liens pour lire les attributs sous POSIX et Windows.",
+        "zh": "FileIsSymLink 在 POSIX 和 Windows 读取属性时均不跟随链接。",
+        "ru": "FileIsSymLink отключает переход по ссылкам при чтении атрибутов в POSIX и Windows."
+      },
+      "impact": {
+        "en": "Check file filters that previously saw the target as an ordinary file.",
+        "fr": "Vérifiez les filtres qui voyaient la cible comme un fichier ordinaire.",
+        "zh": "检查先前将目标视为普通文件的过滤器。",
+        "ru": "Проверьте фильтры, которые раньше видели обычный файл назначения."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.os"
+      ],
+      "api_changes": [
+        {
+          "symbol": "FileIsSymLink",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "67ba86ed9b4192ea7ce74e10b1c10f1ff14ca0be",
+      "headline": {
+        "en": "SOA and LDAP initialize variant results safely",
+        "fr": "SOA et LDAP initialisent les résultats variants",
+        "zh": "SOA 和 LDAP 安全初始化变体结果",
+        "ru": "SOA и LDAP безопасно инициализируют результаты"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "InputAsDocVariant, OutputAsDocVariant and LDAP search helpers use ZeroClear instead of VarClear.",
+        "fr": "InputAsDocVariant, OutputAsDocVariant et les recherches LDAP utilisent ZeroClear au lieu de VarClear.",
+        "zh": "InputAsDocVariant、OutputAsDocVariant 和 LDAP 搜索函数改用 ZeroClear，不再用 VarClear。",
+        "ru": "InputAsDocVariant, OutputAsDocVariant и поиск LDAP используют ZeroClear вместо VarClear."
+      },
+      "impact": {
+        "en": "Reusing a result slot no longer risks clearing invalid variant data on these paths.",
+        "fr": "Réutiliser un emplacement de résultat ne risque plus d’y libérer des données variant invalides.",
+        "zh": "这些路径复用结果槽时不再尝试释放无效变体数据。",
+        "ru": "Повторное использование ячейки результата больше не вызывает очистку неверных данных варианта."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.interfaces",
+        "mormot.net.ldap"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "cfe5767cb74e2cbd397be4d0db7296b0f02387a3",
+      "headline": {
+        "en": "In-memory unique keys follow record edits",
+        "fr": "Les clés uniques en mémoire suivent les modifications",
+        "zh": "内存唯一键随记录更新",
+        "ru": "Уникальные ключи в памяти следуют за изменениями"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TRestStorageInMemory calls TDynArrayHasher.HashUpdate after checking all affected unique fields and before replacing values.",
+        "fr": "TRestStorageInMemory appelle TDynArrayHasher.HashUpdate après validation des champs uniques et avant remplacement des valeurs.",
+        "zh": "TRestStorageInMemory 检查所有相关唯一字段后，在替换值前调用 TDynArrayHasher.HashUpdate。",
+        "ru": "TRestStorageInMemory вызывает TDynArrayHasher.HashUpdate после проверки уникальных полей и до замены значений."
+      },
+      "impact": {
+        "en": "Test renaming a key, reusing the old value and rejecting a duplicate of the new one.",
+        "fr": "Testez le renommage, la réutilisation de l’ancienne valeur et le rejet d’un doublon de la nouvelle.",
+        "zh": "测试改键、复用旧值以及拒绝重复新值。",
+        "ru": "Проверьте смену ключа, повторное использование старого значения и отказ при дублировании нового."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.data",
+        "mormot.orm.storage"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TDynArrayHasher.HashUpdate",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "b4f3aad2701e7f22d2e157a1f9bda06b6e7a384a",
+      "headline": {
+        "en": "A custom sort no longer misleads later searches",
+        "fr": "Un tri personnalisé ne fausse plus les recherches",
+        "zh": "自定义排序不再误导后续查找",
+        "ru": "Свой порядок сортировки больше не мешает поиску"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TDynArray checks comparator identity before marking an array Sorted.",
+        "fr": "TDynArray vérifie l’identité du comparateur avant de marquer le tableau Sorted.",
+        "zh": "TDynArray 在设置 Sorted 前检查比较器是否一致。",
+        "ru": "TDynArray сверяет функции сравнения перед установкой Sorted."
+      },
+      "impact": {
+        "en": "A descending sort cannot authorize a binary search in the configured ascending order.",
+        "fr": "Un tri décroissant ne permet plus une recherche binaire selon l’ordre croissant configuré.",
+        "zh": "降序排序不再允许按配置的升序二分查找。",
+        "ru": "Сортировка по убыванию не разрешает двоичный поиск в заданном возрастающем порядке."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.data"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TDynArray.Sorted",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "ec5261f43cec2fb6d28c2ade826e414d7f79bf7a",
+      "headline": {
+        "en": "Optional booleans inherit schema defaults",
+        "fr": "Les booléens facultatifs héritent des valeurs du schéma",
+        "zh": "可选布尔参数继承模式默认值",
+        "ru": "Необязательные флаги получают значения из схемы"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The OpenAPI generator checks the local then referenced schema for a missing scalar boolean default.",
+        "fr": "Le générateur OpenAPI cherche la valeur par défaut du booléen scalaire dans le schéma local puis référencé.",
+        "zh": "OpenAPI 生成器先查本地模式，再查引用模式以补齐标量布尔默认值。",
+        "ru": "Генератор OpenAPI ищет отсутствующее значение логического параметра сначала в локальной схеме, затем по ссылке."
+      },
+      "impact": {
+        "en": "Regenerate clients and check calls that omit a flag whose schema specifies true.",
+        "fr": "Régénérez les clients et vérifiez les appels omettant un indicateur défini à true par le schéma.",
+        "zh": "重新生成客户端，检查省略默认值为 true 的参数的调用。",
+        "ru": "Пересоздайте клиенты и проверьте вызовы без флага со значением true по умолчанию."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.openapi"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "776ad8322040b443c534bbb5db39c1a1df68c42b",
+      "headline": {
+        "en": "Nested DTOs keep distinct field layouts",
+        "fr": "Les DTO imbriqués gardent leurs structures distinctes",
+        "zh": "嵌套 DTO 保留不同字段结构",
+        "ru": "Вложенные DTO сохраняют различия полей"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "opoDtoNoReduceNested excludes nested records from reduction and hashes source names instead of Pascal aliases.",
+        "fr": "opoDtoNoReduceNested exclut les enregistrements imbriqués de la réduction et hache les noms source plutôt que les alias Pascal.",
+        "zh": "opoDtoNoReduceNested 不合并嵌套记录，并按源名称而非 Pascal 别名计算哈希。",
+        "ru": "opoDtoNoReduceNested исключает вложенные записи из объединения и хеширует исходные имена вместо псевдонимов Pascal."
+      },
+      "impact": {
+        "en": "Different wire names that map to one Pascal name no longer suffice to merge types.",
+        "fr": "Deux noms réseau donnant le même nom Pascal ne suffisent plus à fusionner les types.",
+        "zh": "不同传输字段名映射到同一 Pascal 名称不再足以合并类型。",
+        "ru": "Совпадения имён Pascal при разных именах в протоколе больше недостаточно для объединения типов."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.net.openapi"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "9350005fb8a74889b191cbf87fbb0985ce88266f",
+      "headline": {
+        "en": "Wrapper metadata identifies special records",
+        "fr": "Les métadonnées distinguent les enregistrements spéciaux",
+        "zh": "包装器元数据识别特殊记录",
+        "ru": "Метаданные обёрток различают особые записи"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "TWrapperContext.ContextFromRtti resolves the type name before classifying records.",
+        "fr": "TWrapperContext.ContextFromRtti résout le nom du type avant de classer les enregistrements.",
+        "zh": "TWrapperContext.ContextFromRtti 在分类记录前解析类型名。",
+        "ru": "TWrapperContext.ContextFromRtti определяет имя типа до классификации записей."
+      },
+      "impact": {
+        "en": "Generators can distinguish TGuid and TServiceCustomAnswer from ordinary records.",
+        "fr": "Les générateurs distinguent TGuid et TServiceCustomAnswer des enregistrements ordinaires.",
+        "zh": "生成器可区分 TGuid、TServiceCustomAnswer 和普通记录。",
+        "ru": "Генераторы отличают TGuid и TServiceCustomAnswer от обычных записей."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.interfaces"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "9ac4ce96a28361ad8be315035fd7be870746432f",
+      "headline": {
+        "en": "Output objects use the method’s output names",
+        "fr": "Les objets reprennent les noms de sortie de la méthode",
+        "zh": "输出对象使用方法的输出名称",
+        "ru": "Объекты используют имена выходных параметров"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The OutputAsDocVariant path separates pdvObject naming from pdvObjectFixed conversion.",
+        "fr": "Le chemin OutputAsDocVariant distingue le nommage de pdvObject de la conversion pdvObjectFixed.",
+        "zh": "OutputAsDocVariant 将 pdvObject 命名与 pdvObjectFixed 转换分开。",
+        "ru": "В OutputAsDocVariant выбор имён pdvObject отделён от преобразования pdvObjectFixed."
+      },
+      "impact": {
+        "en": "Stub code reading named outputs gets output keys rather than input keys.",
+        "fr": "Les stubs lisant les sorties par nom obtiennent les clés de sortie et non d’entrée.",
+        "zh": "桩代码按名称读取输出时得到输出键而非输入键。",
+        "ru": "Заглушки получают ключи выходов вместо ключей входов."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.interfaces"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TOnInterfaceStubExecuteParamsVariant.OutputAsDocVariant",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "ad5f50479f9747b0ccca25fd3a8fa71ee2e17306",
+      "headline": {
+        "en": "Reused services skip duplicate hooks",
+        "fr": "Les services réutilisés évitent les doublons",
+        "zh": "复用服务时跳过重复钩子",
+        "ru": "Повторное использование службы не дублирует обработчики"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TInterfaceMethodExecuteRaw.AddInterceptor registers each array element through the duplicate check.",
+        "fr": "TInterfaceMethodExecuteRaw.AddInterceptor inscrit chaque élément du tableau en vérifiant les doublons.",
+        "zh": "TInterfaceMethodExecuteRaw.AddInterceptor 注册数组各项时均检查重复。",
+        "ru": "TInterfaceMethodExecuteRaw.AddInterceptor проверяет каждый элемент массива на повтор при регистрации."
+      },
+      "impact": {
+        "en": "The same hook no longer runs twice for one interception step on a reused instance.",
+        "fr": "Le même hook ne s’exécute plus deux fois par étape sur une instance réutilisée.",
+        "zh": "复用实例时同一钩子不再在同一步骤执行两次。",
+        "ru": "На повторно используемом экземпляре обработчик не вызывается дважды за один этап."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.core.interfaces"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TInterfaceMethodExecuteRaw.AddInterceptor",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "2eeec0bb10bc56f3776c004529b70a73c182b85f",
+      "headline": {
+        "en": "FPC Linux x86-64 gets Currency in the expected register",
+        "fr": "FPC Linux x86-64 reçoit Currency dans le registre attendu",
+        "zh": "FPC Linux x86-64 从正确寄存器接收 Currency",
+        "ru": "FPC Linux x86-64 получает Currency в нужном регистре"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TInterfacedObjectFakeRaw.FakeCall loads imvCurrency results into x87 ST(0) under FPCPOSIX and CPUX64.",
+        "fr": "TInterfacedObjectFakeRaw.FakeCall charge les résultats imvCurrency dans x87 ST(0) sous FPCPOSIX et CPUX64.",
+        "zh": "TInterfacedObjectFakeRaw.FakeCall 在 FPCPOSIX 和 CPUX64 下将 imvCurrency 结果加载到 x87 ST(0)。",
+        "ru": "TInterfacedObjectFakeRaw.FakeCall загружает результат imvCurrency в x87 ST(0) при FPCPOSIX и CPUX64."
+      },
+      "impact": {
+        "en": "Check exact fractional amounts returned through interface proxies on this ABI.",
+        "fr": "Vérifiez les montants fractionnaires exacts renvoyés par les proxys d’interface sur cette ABI.",
+        "zh": "在此 ABI 下核对接口代理返回的金额小数部分。",
+        "ru": "Проверьте точность дробных сумм, возвращаемых прокси интерфейсов на этом ABI."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.core.interfaces"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "14ce8aa1a3e3424b331002381cbb1278242ab84d",
+      "headline": {
+        "en": "Prepared statement names no longer repeat after reconnection",
+        "fr": "Les noms de requêtes préparées ne se répètent plus après reconnexion",
+        "zh": "重连后预处理语句名称不再冲突",
+        "ru": "Имена подготовленных запросов не повторяются после переподключения"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The PostgreSQL driver advances fPreparedOffset by the old prepared count before clearing the list.",
+        "fr": "Le pilote PostgreSQL augmente fPreparedOffset du nombre de requêtes préparées avant de vider la liste.",
+        "zh": "PostgreSQL 驱动在清空列表前将 fPreparedOffset 增加原预处理语句数。",
+        "ru": "Драйвер PostgreSQL увеличивает fPreparedOffset на число подготовленных запросов перед очисткой списка."
+      },
+      "impact": {
+        "en": "An old statement cannot share its generated name with a new one after reconnection.",
+        "fr": "Une ancienne requête ne partage plus son nom généré avec une nouvelle après reconnexion.",
+        "zh": "重连后旧语句与新语句不共用生成的名称。",
+        "ru": "После переподключения новый запрос не получает имя старого."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.postgres"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "9e511c34024005e67a87765a5bafa5fb6bea28e1",
+      "headline": {
+        "en": "PostgreSQL tests go beyond pipelines",
+        "fr": "Les tests PostgreSQL dépassent les pipelines",
+        "zh": "PostgreSQL 测试扩展到管道之外",
+        "ru": "Тесты PostgreSQL выходят за рамки конвейеров"
+      },
+      "category": "tests",
+      "severity": "low",
+      "what_changed": {
+        "en": "TTestPostgres adds setup, cleanup and array checks to the database suite.",
+        "fr": "TTestPostgres ajoute préparation, nettoyage et contrôles de tableaux aux tests de base.",
+        "zh": "TTestPostgres 增加数据库测试的初始化、清理和数组检查。",
+        "ru": "TTestPostgres добавляет подготовку, очистку и проверки массивов."
+      },
+      "impact": {
+        "en": "The postgres test parameter now describes broader coverage; driver code is unchanged.",
+        "fr": "Le paramètre de test postgres décrit la couverture élargie ; le pilote ne change pas.",
+        "zh": "postgres 测试参数说明覆盖范围扩大，驱动未变。",
+        "ru": "Описание параметра postgres расширено, код драйвера не изменён."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "test.db.postgres"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "a1e0197582e112b44273e22ed9570133fd4d91a9",
+      "headline": {
+        "en": "Nullable fractions load as numbers",
+        "fr": "Les fractions nullables restent numériques",
+        "zh": "可空小数按数字加载",
+        "ru": "Дробные значения загружаются как числа"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "The ORM passes allowdouble to GetVariantFromJsonField for ftDouble fields.",
+        "fr": "L’ORM active allowdouble dans GetVariantFromJsonField pour les champs ftDouble.",
+        "zh": "ORM 对 ftDouble 字段启用 GetVariantFromJsonField 的 allowdouble。",
+        "ru": "ORM включает allowdouble в GetVariantFromJsonField для полей ftDouble."
+      },
+      "impact": {
+        "en": "A fractional TNullableFloat value no longer arrives as text in the variant.",
+        "fr": "Une valeur fractionnaire TNullableFloat n’arrive plus en texte dans le variant.",
+        "zh": "TNullableFloat 小数不再作为文本存入变体。",
+        "ru": "Дробное значение TNullableFloat больше не попадает в вариант как текст."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.base"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "304a0424851fa12c10bef18fbc74a26e473676df",
+      "headline": {
+        "en": "Reopened datasets can grow text fields",
+        "fr": "Les champs texte peuvent grandir à la réouverture",
+        "zh": "重新打开数据集时文本字段可扩展",
+        "ru": "При повторном открытии текстовые поля могут расти"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TBinaryDataSet tracks computed widths separately from custom sizes. PSReset enables TBinaryDataSet.KeepFieldDefs.",
+        "fr": "TBinaryDataSet distingue largeurs calculées et personnalisées. PSReset active TBinaryDataSet.KeepFieldDefs.",
+        "zh": "TBinaryDataSet 区分计算宽度与自定义宽度。PSReset 启用 TBinaryDataSet.KeepFieldDefs。",
+        "ru": "TBinaryDataSet различает вычисленные и заданные размеры. PSReset включает TBinaryDataSet.KeepFieldDefs."
+      },
+      "impact": {
+        "en": "With a custom provider, reset KeepFieldDefs before reopening to pick up longer text.",
+        "fr": "Avec un fournisseur personnalisé, désactivez KeepFieldDefs avant réouverture pour lire les textes plus longs.",
+        "zh": "自定义提供程序应在重新打开前关闭 KeepFieldDefs 以容纳更长文本。",
+        "ru": "Со своим провайдером отключите KeepFieldDefs перед повторным открытием для более длинных строк."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.db.rad.ui.cds",
+        "mormot.db.rad.ui.sql"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TBinaryDataSet.KeepFieldDefs",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "152183b41c9261c8cba717b30f41a4db9756c857",
+      "headline": {
+        "en": "Competing writes respect the deadline",
+        "fr": "Les écritures concurrentes respectent le délai",
+        "zh": "并发写入遵守超时期限",
+        "ru": "Конкурирующие записи соблюдают срок ожидания"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TRestServerUriContext.ExecuteCommand checks the deadline before subtracting ticks and exits on lock timeout.",
+        "fr": "TRestServerUriContext.ExecuteCommand vérifie l’échéance avant la soustraction et quitte sur expiration du verrou.",
+        "zh": "TRestServerUriContext.ExecuteCommand 先检查期限再减去时钟计数，锁超时即退出。",
+        "ru": "TRestServerUriContext.ExecuteCommand проверяет срок до вычитания отсчётов и выходит по тайм-ауту блокировки."
+      },
+      "impact": {
+        "en": "A writer can time out while another session still owns the transaction.",
+        "fr": "Une écriture peut expirer pendant qu’une autre session détient la transaction.",
+        "zh": "另一会话仍持有事务时写入可按时超时。",
+        "ru": "Ожидание записи может истечь, пока транзакция принадлежит другому сеансу."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.rest.server"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "865958393c70fed4c2d9f7f666800a67e3c83453",
+      "headline": {
+        "en": "Clients can retry a rejected BEGIN",
+        "fr": "Le client peut réessayer après un refus de BEGIN",
+        "zh": "客户端可重试被拒绝的 BEGIN",
+        "ru": "Клиент может повторить отклонённый BEGIN"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TRestOrmClientUri.TransactionBegin clears local transaction state via inherited RollBack on a false result.",
+        "fr": "TRestOrmClientUri.TransactionBegin efface l’état local par RollBack hérité si le résultat vaut false.",
+        "zh": "TRestOrmClientUri.TransactionBegin 返回 false 时通过继承的 RollBack 清除本地事务状态。",
+        "ru": "TRestOrmClientUri.TransactionBegin при результате false сбрасывает локальное состояние через унаследованный RollBack."
+      },
+      "impact": {
+        "en": "The same client can try again once the other session finishes.",
+        "fr": "Le même client peut réessayer une fois l’autre session terminée.",
+        "zh": "另一会话结束后同一客户端可再次尝试。",
+        "ru": "Тот же клиент может повторить попытку после завершения другого сеанса."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.orm.client"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TRestOrmClientUri.TransactionBegin",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "c537951dea2a3b000c1517655cdcbf39a66c976e",
+      "headline": {
+        "en": "SQLite binary results can retain each value’s type",
+        "fr": "Les résultats binaires SQLite peuvent garder le type de chaque valeur",
+        "zh": "SQLite 二进制结果可保留每个值的类型",
+        "ru": "Двоичные результаты SQLite могут сохранять тип каждого значения"
+      },
+      "category": "feature",
+      "severity": "high",
+      "what_changed": {
+        "en": "PreserveRowColumnTypes lets FetchAllToBinary encode SQLite types per row. Statements inherit the connection setting.",
+        "fr": "PreserveRowColumnTypes permet à FetchAllToBinary de coder les types SQLite par ligne. Les requêtes héritent du réglage de connexion.",
+        "zh": "PreserveRowColumnTypes 让 FetchAllToBinary 按行编码 SQLite 类型。语句继承连接设置。",
+        "ru": "PreserveRowColumnTypes позволяет FetchAllToBinary кодировать типы SQLite по строкам. Запросы наследуют настройку соединения."
+      },
+      "impact": {
+        "en": "Enable it on the proxy client to keep 19.95 after an initial 7. Older servers ignore the flag.",
+        "fr": "Activez cette option côté client proxy pour conserver 19,95 après un premier 7. Les anciens serveurs l’ignorent.",
+        "zh": "在代理客户端启用可保留首行 7 后的 19.95。旧服务器忽略此标志。",
+        "ru": "Включите на клиенте прокси, чтобы сохранить 19,95 после первой 7. Старые серверы игнорируют флаг."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.proxy",
+        "mormot.db.rad.ui.sql",
+        "mormot.db.sql"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBConnectionProperties.PreserveRowColumnTypes",
+          "change": "added"
+        },
+        {
+          "symbol": "TSqlDBStatement.PreserveRowColumnTypes",
+          "change": "added"
+        }
+      ]
+    },
+    {
+      "sha": "fba674ed5612e1cbb83ddf468b194248fa8b7de2",
+      "headline": {
+        "en": "Database examples clarify object lifetimes",
+        "fr": "Les exemples précisent la durée de vie des objets",
+        "zh": "数据库示例明确对象生命周期",
+        "ru": "Примеры уточняют время жизни объектов"
+      },
+      "category": "docs",
+      "severity": "low",
+      "what_changed": {
+        "en": "SAD examples scope ISqlDBStatement locally and retain shared connection properties.",
+        "fr": "Les exemples SAD gardent ISqlDBStatement local et partagent les propriétés de connexion.",
+        "zh": "SAD 示例在局部使用 ISqlDBStatement 并保留共享连接属性。",
+        "ru": "Примеры SAD используют локальный ISqlDBStatement и общие свойства соединения."
+      },
+      "impact": {
+        "en": "The examples release properties after the server; runtime code is unchanged.",
+        "fr": "Les exemples libèrent les propriétés après le serveur ; le code exécuté ne change pas.",
+        "zh": "示例在服务器释放后释放属性，运行时代码不变。",
+        "ru": "В примерах свойства освобождаются после сервера, библиотека не меняется."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [],
+      "api_changes": []
+    },
+    {
+      "sha": "dff5c068c7076e430410044056b1c990105a23da",
+      "headline": {
+        "en": "DuckDB escapes nested JSON keys",
+        "fr": "DuckDB échappe les clés JSON imbriquées",
+        "zh": "DuckDB 转义嵌套 JSON 键",
+        "ru": "DuckDB экранирует вложенные ключи JSON"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "DuckDB writes STRUCT names and MAP keys with AddJsonString before the colon.",
+        "fr": "DuckDB écrit noms STRUCT et clés MAP avec AddJsonString avant les deux-points.",
+        "zh": "DuckDB 在冒号前用 AddJsonString 写入 STRUCT 名称和 MAP 键。",
+        "ru": "DuckDB пишет имена STRUCT и ключи MAP через AddJsonString перед двоеточием."
+      },
+      "impact": {
+        "en": "Quotes and backslashes in nested keys no longer break JSON output.",
+        "fr": "Les guillemets et barres obliques inverses des clés imbriquées ne cassent plus le JSON.",
+        "zh": "嵌套键中的引号和反斜杠不再破坏 JSON 输出。",
+        "ru": "Кавычки и обратные косые черты в ключах больше не нарушают JSON."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.duckdb"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "95c6b107c1388c6d672fcbf072372cebcd79d6a2",
+      "headline": {
+        "en": "Unnamed columns get positional keys",
+        "fr": "Les colonnes sans nom reçoivent des clés de position",
+        "zh": "未命名列按位置获得键名",
+        "ru": "Безымянные столбцы получают ключи по позиции"
+      },
+      "category": "fix",
+      "severity": "low",
+      "what_changed": {
+        "en": "TSqlDBStatementWithParamsAndColumns.AddColumn substitutes col_ and the column number for an empty name.",
+        "fr": "TSqlDBStatementWithParamsAndColumns.AddColumn remplace un nom vide par col_ suivi du numéro de colonne.",
+        "zh": "TSqlDBStatementWithParamsAndColumns.AddColumn 用 col_ 加列号替代空名称。",
+        "ru": "TSqlDBStatementWithParamsAndColumns.AddColumn заменяет пустое имя на col_ с номером столбца."
+      },
+      "impact": {
+        "en": "An unnamed second column becomes col_2 on this path. Direct SQLite access bypasses it.",
+        "fr": "La deuxième colonne sans nom devient col_2 sur ce chemin, hors accès SQLite direct.",
+        "zh": "此路径下无名第二列变为 col_2，SQLite 直连不经过此处。",
+        "ru": "Второй столбец без имени получает col_2. Прямой доступ SQLite обходит этот путь."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "0d4b5f9988fe230d518b5a7458050119138d7a79",
+      "headline": {
+        "en": "SQL aliases with quotes produce valid JSON",
+        "fr": "Les alias SQL avec guillemets donnent du JSON valide",
+        "zh": "带引号的 SQL 别名可生成有效 JSON",
+        "ru": "Псевдонимы SQL с кавычками дают корректный JSON"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TResultsWriter and SQLite writers escape column names. Extended JSON only leaves valid identifiers bare.",
+        "fr": "TResultsWriter et les rédacteurs SQLite échappent les noms. Le JSON étendu ne laisse nus que les identifiants valides.",
+        "zh": "TResultsWriter 和 SQLite 写入器转义列名。扩展 JSON 仅允许合法标识符不加引号。",
+        "ru": "TResultsWriter и средства вывода SQLite экранируют имена. В расширенном JSON без кавычек остаются лишь допустимые идентификаторы."
+      },
+      "impact": {
+        "en": "Clients can parse expression labels containing embedded quotes in headers and objects.",
+        "fr": "Les clients peuvent lire les libellés contenant des guillemets dans les en-têtes et objets.",
+        "zh": "客户端可解析表头和对象中含引号的表达式标签。",
+        "ru": "Клиенты могут читать названия выражений с кавычками в заголовках и объектах."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.core",
+        "mormot.db.raw.sqlite3",
+        "mormot.db.sql",
+        "mormot.db.sql.sqlite3"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "af57aa8da6d9561ecbb674fcd9527d01fc0e1a3e",
+      "headline": {
+        "en": "CSV exports double embedded quotes",
+        "fr": "Les exports CSV doublent les guillemets internes",
+        "zh": "CSV 导出将内部引号双写",
+        "ru": "CSV удваивает внутренние кавычки"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSqlDBStatement.FetchAllToCsvValues quotes headers and text with AddQuotedStr when Tab is false.",
+        "fr": "TSqlDBStatement.FetchAllToCsvValues entoure les en-têtes et textes via AddQuotedStr quand Tab vaut false.",
+        "zh": "Tab 为 false 时 TSqlDBStatement.FetchAllToCsvValues 通过 AddQuotedStr 为表头和文本加引号。",
+        "ru": "TSqlDBStatement.FetchAllToCsvValues обрамляет заголовки и текст через AddQuotedStr при Tab равном false."
+      },
+      "impact": {
+        "en": "Check importers that previously undid JSON escapes instead of reading doubled CSV quotes.",
+        "fr": "Vérifiez les importateurs qui décodaient les échappements JSON au lieu des guillemets doublés CSV.",
+        "zh": "检查原来解码 JSON 转义而非读取 CSV 双写引号的导入器。",
+        "ru": "Проверьте импортёры, которые разбирали экранирование JSON вместо удвоенных кавычек CSV."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.db.sql"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBStatement.FetchAllToCsvValues",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "abc435dbec8c744135cd43c464ad5b4f742cb8f7",
+      "headline": {
+        "en": "SQLite copies bind each row by value type",
+        "fr": "Les copies SQLite lient chaque valeur selon son type",
+        "zh": "SQLite 复制按行绑定实际类型",
+        "ru": "Копирование SQLite учитывает тип каждого значения"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSqlDBConnection.NewTableFromRows sets ftUnknown for SQLite so BindFromRows queries the current ColumnType.",
+        "fr": "TSqlDBConnection.NewTableFromRows utilise ftUnknown pour SQLite afin que BindFromRows consulte le ColumnType courant.",
+        "zh": "TSqlDBConnection.NewTableFromRows 对 SQLite 设置 ftUnknown，使 BindFromRows 查询当前 ColumnType。",
+        "ru": "TSqlDBConnection.NewTableFromRows задаёт ftUnknown для SQLite, чтобы BindFromRows читал текущий ColumnType."
+      },
+      "impact": {
+        "en": "Later values are not bound using a type inferred only from the first row.",
+        "fr": "Les valeurs suivantes ne sont plus liées selon le seul type déduit de la première ligne.",
+        "zh": "后续值不再仅按首行推断的类型绑定。",
+        "ru": "Следующие значения не привязываются по типу одной лишь первой строки."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBConnection.NewTableFromRows",
+          "change": "behaviour-changed"
+        },
+        {
+          "symbol": "TSqlDBStatement.BindFromRows",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "3405a20119aa0dc7a6830a959550829859dac93e",
+      "headline": {
+        "en": "Byte parameters ignore stale upper bytes",
+        "fr": "Les paramètres octet ignorent les octets résiduels",
+        "zh": "字节参数忽略残留高位",
+        "ru": "Байтовые параметры игнорируют остаточные старшие байты"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSqlDBStatement.BindVariant reads VByte instead of VInteger for a byte variant.",
+        "fr": "TSqlDBStatement.BindVariant lit VByte au lieu de VInteger pour un variant de type byte.",
+        "zh": "TSqlDBStatement.BindVariant 对 byte 变体读取 VByte 而非 VInteger。",
+        "ru": "TSqlDBStatement.BindVariant читает VByte вместо VInteger для варианта byte."
+      },
+      "impact": {
+        "en": "Reassigning 123456 to byte(12) in a variant now binds 12 to SQL.",
+        "fr": "Après remplacement de 123456 par byte(12) dans un variant, SQL reçoit 12.",
+        "zh": "变体从 123456 改为 byte(12) 后，SQL 绑定值为 12。",
+        "ru": "После замены 123456 на byte(12) в варианте SQL получает 12."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBStatement.BindVariant",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "ded2de705ec6caf39bf2c5956aa5f61d85f660bc",
+      "headline": {
+        "en": "Document queries take the SQLite lock",
+        "fr": "Les requêtes documentaires verrouillent SQLite",
+        "zh": "文档查询获取 SQLite 锁",
+        "ru": "Запросы документов берут блокировку SQLite"
+      },
+      "category": "fix",
+      "severity": "medium",
+      "what_changed": {
+        "en": "TSqlDataBase.ExecuteDocVariant wraps execution in Lock(aSql) and releases it in finally.",
+        "fr": "TSqlDataBase.ExecuteDocVariant encadre l’exécution par Lock(aSql) et libère le verrou dans finally.",
+        "zh": "TSqlDataBase.ExecuteDocVariant 执行前调用 Lock(aSql)，在 finally 中释放。",
+        "ru": "TSqlDataBase.ExecuteDocVariant вызывает Lock(aSql) и снимает блокировку в finally."
+      },
+      "impact": {
+        "en": "Writes with RETURNING now participate in database locking and JSON cache invalidation.",
+        "fr": "Les écritures avec RETURNING participent au verrouillage et à l’invalidation du cache JSON.",
+        "zh": "带 RETURNING 的写入现在参与数据库锁定和 JSON 缓存失效处理。",
+        "ru": "Записи с RETURNING теперь учитывают блокировку базы и сброс кеша JSON."
+      },
+      "action": "none",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.raw.sqlite3"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDataBase.ExecuteDocVariant",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "9fe012f9224034790c9a1b191de3f94f3bace5b1",
+      "headline": {
+        "en": "SynDB writes invalidate shared SQLite JSON results",
+        "fr": "Les écritures SynDB invalident les résultats JSON SQLite partagés",
+        "zh": "SynDB 写入使共享 SQLite JSON 缓存失效",
+        "ru": "Записи SynDB сбрасывают общий кеш JSON SQLite"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSqlDBSQLite3Statement uses LockAndFlushCache in ExecutePrepared and passes SQL to Lock on the first Step.",
+        "fr": "TSqlDBSQLite3Statement utilise LockAndFlushCache dans ExecutePrepared et transmet le SQL à Lock au premier Step.",
+        "zh": "TSqlDBSQLite3Statement 在 ExecutePrepared 中使用 LockAndFlushCache，首次 Step 时向 Lock 传入 SQL。",
+        "ru": "TSqlDBSQLite3Statement использует LockAndFlushCache в ExecutePrepared и передаёт SQL в Lock при первом Step."
+      },
+      "impact": {
+        "en": "Repeat a cached read after a SynDB update on the same TSqlDataBase to check freshness.",
+        "fr": "Répétez la lecture en cache après une mise à jour SynDB sur la même TSqlDataBase pour vérifier la valeur.",
+        "zh": "在同一 TSqlDataBase 上经 SynDB 更新后重复缓存查询以检查新值。",
+        "ru": "Повторите кешированный запрос после обновления SynDB на той же TSqlDataBase и проверьте новое значение."
+      },
+      "action": "review",
+      "confidence": "interpretation",
+      "units": [
+        "mormot.db.sql.sqlite3"
+      ],
+      "api_changes": []
+    },
+    {
+      "sha": "16b0e10879ead6401d074ac422c477ae7be461da",
+      "headline": {
+        "en": "Disconnected PostgreSQL engines notify pending tasks",
+        "fr": "Un moteur PostgreSQL déconnecté avertit les tâches en attente",
+        "zh": "PostgreSQL 断线后通知待处理任务",
+        "ru": "При обрыве PostgreSQL уведомляет ожидающие задачи"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "TSqlDBPostgresAsync delegates lost-connection callbacks to its worker and refuses to prepare on a disconnected session.",
+        "fr": "TSqlDBPostgresAsync confie les rappels de déconnexion au thread de travail et refuse la préparation hors connexion.",
+        "zh": "TSqlDBPostgresAsync 将断线回调交给工作线程并拒绝在断线会话上预处理。",
+        "ru": "TSqlDBPostgresAsync передаёт уведомления об обрыве рабочему потоку и запрещает подготовку без соединения."
+      },
+      "impact": {
+        "en": "Call ClearConnectionPool then Async again. Set DeleteConnectionInOwnThread first for callbacks or shared use across threads.",
+        "fr": "Appelez ClearConnectionPool puis Async. Activez d’abord DeleteConnectionInOwnThread en rappel ou en usage multithread.",
+        "zh": "调用 ClearConnectionPool 后重新调用 Async。回调内或多线程共享时先启用 DeleteConnectionInOwnThread。",
+        "ru": "Вызовите ClearConnectionPool, затем Async. В обработчике или при работе из нескольких потоков сначала включите DeleteConnectionInOwnThread."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.postgres"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBPostgresConnection.Socket",
+          "change": "behaviour-changed"
+        }
+      ]
+    },
+    {
+      "sha": "4cb8d5c1a493ba7855f6511ab770b128e57413b4",
+      "headline": {
+        "en": "A failed PostgreSQL request no longer shifts later callbacks",
+        "fr": "Une erreur PostgreSQL ne décale plus les rappels suivants",
+        "zh": "PostgreSQL 请求失败不再导致后续回调错位",
+        "ru": "Ошибка PostgreSQL больше не смещает последующие ответы"
+      },
+      "category": "fix",
+      "severity": "high",
+      "what_changed": {
+        "en": "With asoForcePipelineSync the worker consumes the sync result before the callback and reports nil even for an implicit COMMIT failure.",
+        "fr": "Avec asoForcePipelineSync le thread lit la synchronisation avant le rappel et renvoie nil même si le COMMIT implicite échoue.",
+        "zh": "启用 asoForcePipelineSync 后工作线程在回调前读取同步结果，隐式 COMMIT 失败也返回 nil。",
+        "ru": "С asoForcePipelineSync поток читает результат синхронизации до вызова обработчика и передаёт nil даже при ошибке неявного COMMIT."
+      },
+      "impact": {
+        "en": "Handle nil before reading a statement. Without per-request sync a SQL error can still abort the group up to the next sync.",
+        "fr": "Traitez nil avant de lire la requête. Sans synchronisation individuelle, une erreur SQL peut encore annuler le groupe jusqu’à la prochaine synchronisation.",
+        "zh": "读取语句前先处理 nil。不逐条同步时，SQL 错误仍可中止下一同步点前的整组请求。",
+        "ru": "Проверьте nil до чтения запроса. Без отдельной синхронизации ошибка SQL может прервать группу до следующей точки синхронизации."
+      },
+      "action": "review",
+      "confidence": "confirmed",
+      "units": [
+        "mormot.db.sql.postgres"
+      ],
+      "api_changes": [
+        {
+          "symbol": "TSqlDBPostgresConnection.CheckPipelineSync",
+          "change": "behaviour-changed"
+        }
+      ]
+    }
+  ]
+}
