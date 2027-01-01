@@ -1,0 +1,1294 @@
+{
+  "schema": "mormot2-monitor/raw@1",
+  "analysis_schema": "mormot2-monitor/analysis@1",
+  "edition": "2026-12-31",
+  "repo": "synopse/mORMot2",
+  "generated_at": "2027-01-01T03:34:30Z",
+  "range": {
+    "since": "2026-12-30T23:00:00Z",
+    "until": "2026-12-31T23:00:00Z",
+    "base_sha": "814f8b3d4133fd7b1819925ff97a23ace66b20f2",
+    "head_sha": "4d5b1fef6e76d9e6d0b0d1c658760c3b02d6b9ad"
+  },
+  "version": {
+    "after": "2.4.19268",
+    "before": "2.4.19241"
+  },
+  "totals": {
+    "commits": 21,
+    "additions": 1161,
+    "deletions": 684
+  },
+  "commits": [
+    {
+      "sha": "4d5b1fef6e76d9e6d0b0d1c658760c3b02d6b9ad",
+      "short_sha": "4d5b1fef",
+      "subject": "rest: propagate HTTP authenticated user using existing bearer field (#1110)",
+      "body": "- keep HTTP identity separate from REST and JWT bearer validation",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T20:32:46Z",
+      "url": "https://github.com/synopse/mORMot2/commit/4d5b1fef6e76d9e6d0b0d1c658760c3b02d6b9ad",
+      "parents": [
+        "b31b8192f25089e7ce36c67f6f829cb4fdb75d06"
+      ],
+      "stats": {
+        "additions": 93,
+        "deletions": 17,
+        "files": 5
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19267\n+19268",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19267'\r\n+'2.4.19268'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.core.pas",
+          "status": "modified",
+          "additions": 20,
+          "deletions": 7,
+          "patch": "@@ -1185,7 +1185,8 @@   TRestServerConnectionOpaque = record\n   // - llfWebsockets if communication was made using WebSockets\r\n   // - llfInProcess when run from the same process, i.e. on server side\r\n   // - llfConnectionUpgrade when \"connection: upgrade\" is within headers\r\n-  // - llfAuthorized when a valid \"authorization:\" header is set\r\n+  // - llfAuthorized when authentication succeeded at the HTTP server level\r\n+  // (LowLevelBearerToken then contains the verified user name)\r\n   // - llfHttp10 if the connection is of old HTTP/1.0 level\r\n   // - should exactly match THttpServerRequestFlag from mormot.net.http.pas\r\n   TRestUriParamsLowLevelFlag = (\r\n@@ -1261,7 +1262,13 @@   TRestUriParams = record\n     /// pre-parsed Remote IP of the current connection\r\n     // - may equal '' if remote IP is the 127.0.0.1 loopback\r\n     LowLevelRemoteIP: RawUtf8;\r\n-    /// pre-parsed \"Bearer\" HTTP header value\r\n+    /// pre-parsed \"Bearer\" HTTP header value or verified HTTP user name\r\n+    // - if llfAuthorized is set, contains the HTTP server authenticated user\r\n+    // (e.g. Basic, Digest or Negotiate), not a REST bearer token\r\n+    // - otherwise untrusted bearer data: use GetAuthenticationBearerToken()\r\n+    // to retrieve the actual token independently of HTTP authentication\r\n+    // - like the other RawUtf8 fields, must be set or cleared when reusing\r\n+    // this record: Init only initializes non RawUtf8 fields\r\n     LowLevelBearerToken: RawUtf8;\r\n     /// pre-parsed \"User-Agent\" HTTP header value\r\n     LowLevelUserAgent: RawUtf8;\r\n@@ -1300,6 +1307,7 @@   TRestUriParams = record\n     procedure GetUserAgent(var Dest: RawUtf8);\r\n       {$ifdef HASINLINE}inline;{$endif}\r\n     /// retrieve the \"Authorization: Bearer <token>\" Dest from incoming HTTP headers\r\n+    // - if llfAuthorized is set, never return or overwrite the verified user\r\n     procedure GetAuthenticationBearerToken(var Dest: RawUtf8);\r\n       {$ifdef HASINLINE}inline;{$endif}\r\n   end;\r\n@@ -1450,6 +1458,7 @@   TRestUriContext = class\n     /// retrieve the \"Authorization: Bearer <token>\" value from incoming HTTP headers\r\n     // - typically returns a JWT for statelesss self-contained authentication,\r\n     // as expected by TJwtAbstract.Verify method\r\n+    // - independent of the HTTP user stored in LowLevelBearerToken with llfAuthorized\r\n     function AuthenticationBearerToken: RawUtf8; virtual;\r\n     /// validate \"Authorization: Bearer <JWT>\" content from incoming HTTP headers\r\n     // - returns true on success, storing the payload in JwtContent^ field\r\n@@ -3917,16 +3926,20 @@ procedure TRestUriParams.GetUserAgent(var Dest: RawUtf8);\n procedure TRestUriParams.GetAuthenticationBearerToken(var Dest: RawUtf8);\r\n var\r\n   p: PUtf8Char;\r\n+  authorized: boolean;\r\n begin\r\n-  if (LowLevelBearerToken = '') and\r\n+  authorized := llfAuthorized in LowLevelConnectionFlags;\r\n+  if (authorized or\r\n+      (LowLevelBearerToken = '')) and\r\n      (@self <> nil) then\r\n   begin\r\n     p := FindNameValuePrefix(pointer(InHead), 'AUTHORIZATION:', 'BEARER ');\r\n     Dest := GetNextLine(p, p, {andtrim=}true);\r\n-    if Dest = '' then\r\n-      LowLevelBearerToken := NULL_STR_VAR\r\n-    else\r\n-      LowLevelBearerToken := Dest;\r\n+    if not authorized then // keep the verified HTTP user if present\r\n+      if Dest = '' then\r\n+        LowLevelBearerToken := NULL_STR_VAR\r\n+      else\r\n+        LowLevelBearerToken := Dest;\r\n   end\r\n   else if pointer(LowLevelBearerToken) = pointer(NULL_STR_VAR) then\r\n     Dest := ''\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.http.server.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 1,
+          "patch": "@@ -1228,7 +1228,10 @@ function TRestHttpServer.Request(Ctxt: THttpServerRequestAbstract): cardinal;\n   call.LowLevelConnectionOpaque := pointer(Ctxt.ConnectionOpaque);\r\n   call.LowLevelConnectionFlags := TRestUriParamsLowLevelFlags(Ctxt.ConnectionFlags);\r\n   call.LowLevelRemoteIP := Ctxt.RemoteIP;\r\n-  call.LowLevelBearerToken := Ctxt.AuthBearer;\r\n+  if hsrAuthorized in Ctxt.ConnectionFlags then\r\n+    call.LowLevelBearerToken := Ctxt.AuthenticatedUser // as with http.sys\r\n+  else\r\n+    call.LowLevelBearerToken := Ctxt.AuthBearer;\r\n   call.LowLevelUserAgent := Ctxt.UserAgent;\r\n   if fHosts.Count > 0 then // handle any virtual host domain\r\n     ComputeHostUrl(Ctxt, call.Url)\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/rest/mormot.rest.server.pas",
+          "status": "modified",
+          "additions": 9,
+          "deletions": 5,
+          "patch": "@@ -1643,8 +1643,9 @@   TRestRouter = class(TSynPersistent)\n   // \"proxy_set_header X-Conn-ID $connection\" configuration behind nginx proxy\r\n   // with the corresponding THttpServerGeneric.RemoteConnIDHeader := 'X-Conn-ID'\r\n   // - rsoAuthenticationBearerHeader let /auth return a \"bearer\":\"xxx\" value to\r\n-  // be sent with each request as 'Authentication: Bearer xxx' in addition to\r\n-  // the regular URI-signing feature - using safe and efficient TAesSignature\r\n+  // be sent with each request as 'Authorization: Bearer xxx' in addition to\r\n+  // the regular URI-signing feature - using safe and efficient TAesSignature;\r\n+  // HTTP-level authenticated requests (llfAuthorized) are not accepted here\r\n   // - rsoDebugError will include detailed exception JSON in error responses\r\n   // for debugging purposes - may disclose sensitive information to clients\r\n   TRestServerOption = (\r\n@@ -3076,8 +3077,10 @@ function TRestServerUriContext.Authenticate: boolean;\n     if (rsoAuthenticationBearerHeader in Server.Options) and\r\n        (Call^.LowLevelConnectionFlags * [llfWebsockets, llfInProcess] = []) then\r\n     begin\r\n-      bearerid := Server.AuthenticationBearerHeader^.\r\n-                    ValidateCookie(Call^.LowLevelBearerToken); // safe and fast\r\n+      // a verified HTTP user name is not a signed REST bearer token\r\n+      if not (llfAuthorized in Call^.LowLevelConnectionFlags) then\r\n+        bearerid := Server.AuthenticationBearerHeader^.\r\n+                      ValidateCookie(Call^.LowLevelBearerToken); // safe and fast\r\n       if bearerid = 0 then\r\n       begin\r\n         // reject ASAP in case of missing or invalid bearer (no RetrieveSession)\r\n@@ -4703,7 +4706,8 @@ function TRestServerUriContext.AuthenticationBearerToken: RawUtf8;\n      (rsoAuthenticationUriDisable in Server.Options) then\r\n     exit;\r\n   RetrieveInputUtf8OrVoid('authenticationbearer', result);\r\n-  if result <> '' then\r\n+  if (result <> '') and\r\n+     not (llfAuthorized in fCall^.LowLevelConnectionFlags) then\r\n     fCall^.LowLevelBearerToken := result;\r\n end;\r\n \r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.orm.network.pas",
+          "status": "modified",
+          "additions": 34,
+          "deletions": 2,
+          "patch": "@@ -590,7 +590,22 @@ procedure TTestClientServerAccess.HttpClientCustomEncryptionSha;\n \r\n procedure TTestClientServerAccess.TestAuth(Ctxt: TRestServerUriContext);\r\n begin\r\n-  Check(llfAuthorized in Ctxt.Call^.LowLevelConnectionFlags);\r\n+  if Ctxt.UriMethodPath = 'bearer' then\r\n+  begin\r\n+    Check(not (llfAuthorized in Ctxt.Call^.LowLevelConnectionFlags));\r\n+    CheckEqual(Ctxt.Call^.LowLevelBearerToken, 'usr');\r\n+    CheckEqual(Ctxt.AuthenticationBearerToken, 'usr');\r\n+  end\r\n+  else\r\n+  begin\r\n+    Check(llfAuthorized in Ctxt.Call^.LowLevelConnectionFlags);\r\n+    CheckEqual(Ctxt.Call^.LowLevelBearerToken, 'usr');\r\n+    if Ctxt.UriMethodPath = '2' then\r\n+      CheckEqual(Ctxt.AuthenticationBearerToken, 'rest-token')\r\n+    else\r\n+      CheckEqual(Ctxt.AuthenticationBearerToken, '');\r\n+    CheckEqual(Ctxt.Call^.LowLevelBearerToken, 'usr'); // not overwritten\r\n+  end;\r\n   Ctxt.Returns(['url', Ctxt.UriMethodPath]);\r\n end;\r\n \r\n@@ -609,7 +624,20 @@ procedure TTestClientServerAccess._TRestHttpsServer;\n var\r\n   tls: TNetTlsContext;\r\n   cli: THttpClientSocket;\r\n+  call: TRestUriParams;\r\n+  token: RawUtf8;\r\n begin\r\n+  // the verified HTTP user and an actual bearer header may coexist\r\n+  call.Init('', '', 'Authorization: Bearer rest-token'#13#10, '');\r\n+  call.LowLevelConnectionFlags := [llfAuthorized];\r\n+  call.LowLevelBearerToken := 'usr';\r\n+  call.GetAuthenticationBearerToken(token);\r\n+  CheckEqual(token, 'rest-token');\r\n+  CheckEqual(call.LowLevelBearerToken, 'usr');\r\n+  call.InHead := '';\r\n+  call.GetAuthenticationBearerToken(token);\r\n+  CheckEqual(token, '');\r\n+  CheckEqual(call.LowLevelBearerToken, 'usr');\r\n   CleanUp;\r\n   fHttps := true;\r\n   _TRestHttpServer;\r\n@@ -622,6 +650,9 @@ procedure TTestClientServerAccess._TRestHttpsServer;\n   try\r\n     with Server.HttpServer as THttpServerSocketGeneric do\r\n     begin\r\n+      // a raw Bearer token is not a verified HTTP identity\r\n+      CheckEqual(cli.GetAuth('/root/testauth/bearer', 'usr', 10000), HTTP_SUCCESS);\r\n+      CheckEqual(cli.Content, '{\"url\":\"bearer\"}');\r\n       OnBeforeBody := TestAuthBeforeBody;\r\n       CheckEqual(cli.Get('/root/timestamp', 10000), HTTP_SUCCESS);\r\n       // validate BASIC auth\r\n@@ -634,7 +665,8 @@ procedure TTestClientServerAccess._TRestHttpsServer;\n       cli.AuthorizeBasic('usr', 'pwd');\r\n       CheckEqual(cli.Get('root/testauth/1', 10000), HTTP_SUCCESS);\r\n       CheckEqual(cli.Content, '{\"url\":\"1\"}');\r\n-      CheckEqual(cli.Get('/root/testauth/2', 10000), HTTP_SUCCESS);\r\n+      CheckEqual(cli.Get('/root/testauth/2?authenticationbearer=rest-token',\r\n+        10000), HTTP_SUCCESS);\r\n       CheckEqual(cli.Content, '{\"url\":\"2\"}');\r\n       SetAuthorizeNone;\r\n       cli.Free;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.soa.core.pas",
+          "status": "modified",
+          "additions": 24,
+          "deletions": 0,
+          "patch": "@@ -609,6 +609,7 @@   TTestServiceOrientedArchitecture = class(TSynTestCase)\n     procedure CleanUp; override;\r\n     procedure Test(const Inst: TTestServiceInstances; Iterations: Cardinal = 700);\r\n     procedure TestHttp(aClient: TRestClientDBNamed; const port: RawUtf8);\r\n+    function TestHttpAuthorizedBearer(var Call: TRestUriParams): boolean;\r\n     procedure ClientTest(aClient: TRestClientDBNamed; aRouting: TRestServerUriContextClass;\r\n       aAsJsonObject: boolean; aRunInOtherThread: boolean = false;\r\n       aOptions: TInterfaceMethodOptions = []);\r\n@@ -4090,6 +4091,19 @@ procedure TTestServiceOrientedArchitecture.ClientSideOverHTTP(Sender: TObject);\n   c.Free;\r\n end;\r\n \r\n+function TTestServiceOrientedArchitecture.TestHttpAuthorizedBearer(\r\n+  var Call: TRestUriParams): boolean;\r\n+begin\r\n+  result := false; // still process the REST request\r\n+  if PosEx('findservice=without-bearer', Call.Url) <> 0 then\r\n+  begin\r\n+    Check(Call.LowLevelBearerToken <> '', 'expected signed bearer');\r\n+    include(Call.LowLevelConnectionFlags, llfAuthorized);\r\n+    // simulate a verified user name equal to the valid signed bearer\r\n+    Call.InHead := ''; // no actual Bearer header\r\n+  end;\r\n+end;\r\n+\r\n procedure TTestServiceOrientedArchitecture.TestHttp(\r\n   aClient: TRestClientDBNamed; const port: RawUtf8);\r\n var\r\n@@ -4172,6 +4186,16 @@ procedure TTestServiceOrientedArchitecture.TestHttp(\n         [clt.SessionUser.LogonName], clt.SessionUser);\r\n       Inst.ExpectedUserID := clt.SessionUser.ID;\r\n       Inst.ExpectedGroupID := clt.SessionUser.GroupRights.ID;\r\n+      if aClient.ClientSide = csHttpBearer then\r\n+      begin\r\n+        srv.OnCustomRequest := TestHttpAuthorizedBearer;\r\n+        try\r\n+          CheckEqual(clt.CallBackGet('stat', ['findservice', 'without-bearer'],\r\n+            Json), HTTP_FORBIDDEN);\r\n+        finally\r\n+          srv.OnCustomRequest := nil;\r\n+        end;\r\n+      end;\r\n       CheckEqual(\r\n         clt.CallBackGet('stat', ['findservice', 'toto'], Json),\r\n         HTTP_SUCCESS);\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "REST",
+        "Tests"
+      ],
+      "units": [
+        "mormot.rest.core",
+        "mormot.rest.http.server",
+        "mormot.rest.server"
+      ],
+      "pr": 1110,
+      "is_merge": false
+    },
+    {
+      "sha": "b31b8192f25089e7ce36c67f6f829cb4fdb75d06",
+      "short_sha": "b31b8192",
+      "subject": "test: remove sleep from SystemCpuUsage",
+      "body": "- validate CPU percentages and handle zero-tick sampling intervals",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T18:14:13Z",
+      "url": "https://github.com/synopse/mORMot2/commit/b31b8192f25089e7ce36c67f6f829cb4fdb75d06",
+      "parents": [
+        "5310a00411c4b339746c61bb486e545cbf7a9d95"
+      ],
+      "stats": {
+        "additions": 28,
+        "deletions": 8,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19266\n+19267",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19266'\r\n+'2.4.19267'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 26,
+          "deletions": 6,
+          "patch": "@@ -15360,20 +15360,40 @@ procedure TTestCoreBase.Debugging;\n     info: TProcessInfo;\r\n     idl, krn, usr: single;\r\n     i, k, u: Int64;\r\n+    {$ifdef OSWINDOWS}\r\n+    i2, k2, u2, firstmax, secondmin: Int64;\r\n+    valid: boolean;\r\n+    {$endif OSWINDOWS}\r\n   begin\r\n     if not RetrieveSystemTimes(i, k, u) then\r\n       exit; // no system monitoring API on this system\r\n     info.Init;\r\n     {$ifdef OSWINDOWS}\r\n-    Check(info.Start, 'start1'); // PerSystem() needs two Start calls on Windows\r\n-    SleepHiRes(50);\r\n-    Check(info.Start, 'start2');\r\n+    Check(info.Start, 'start1'); // first sample is since boot\r\n+    Check(RetrieveSystemTimes(i2, k2, u2), 'after start1');\r\n+    firstmax := k2 + u2;\r\n     {$endif OSWINDOWS}\r\n     Check(info.PerSystem(idl, krn, usr), 'persystem');\r\n     CheckSame(idl + krn + usr, 100, 0.01, 'sum');\r\n-    {$ifndef OSWINDOWS}\r\n-    // on POSIX, returns the values since boot: KernelTime includes IdleTime\r\n-    CheckSame(idl, (i * 100) / (k + u), 1, 'idle');\r\n+    // values since boot: KernelTime includes IdleTime\r\n+    CheckSame(idl, (i * 100.0) / (k + u), 1, 'idle');\r\n+    {$ifdef OSWINDOWS}\r\n+    CheckSame(krn, ((k - i) * 100.0) / (k + u), 1, 'kernel');\r\n+    CheckSame(usr, (u * 100.0) / (k + u), 1, 'user');\r\n+    Check(RetrieveSystemTimes(i2, k2, u2), 'before start2');\r\n+    secondmin := k2 + u2;\r\n+    Check(info.Start, 'start2'); // no wait: the counters may be unchanged\r\n+    valid := info.PerSystem(idl, krn, usr);\r\n+    Check(RetrieveSystemTimes(i2, k2, u2), 'system times2');\r\n+    // independent snapshots bound the interval actually measured by Start\r\n+    if secondmin > firstmax then\r\n+      Check(valid, 'elapsed tick')\r\n+    else if (i2 = i) and (k2 = k) and (u2 = u) then\r\n+      Check(not valid, 'same tick');\r\n+    if valid then\r\n+      CheckSame(idl + krn + usr, 100, 0.01, 'sum2')\r\n+    else\r\n+      Check((idl = 0) and (krn = 0) and (usr = 0), 'no cpu tick');\r\n     {$endif OSWINDOWS}\r\n   end;\r\n \r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "tests",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests"
+      ],
+      "units": [],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "5310a00411c4b339746c61bb486e545cbf7a9d95",
+      "short_sha": "5310a004",
+      "subject": "core: restrict RAM-only monitoring fallback to Android",
+      "body": "- strengthen process monitoring tests without CPU spinning",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T18:10:21Z",
+      "url": "https://github.com/synopse/mORMot2/commit/5310a00411c4b339746c61bb486e545cbf7a9d95",
+      "parents": [
+        "498bf60d25db68cd585d6db2ce710ed0d4bb4e74"
+      ],
+      "stats": {
+        "additions": 34,
+        "deletions": 33,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.perf.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 2,
+          "patch": "@@ -3752,8 +3752,10 @@ constructor TSystemUse.Create(const aProcessID: array of integer;\n begin\r\n   inherited Create; // may have been overriden\r\n   fProcesses.Init(TypeInfo(TSystemUseProcessDynArray), fProcess);\r\n-  if not RetrieveSystemTimes(it, kt, ut) and\r\n-     not fProcessInfo.Init then // e.g. /proc/stat is denied on Android\r\n+  if not RetrieveSystemTimes(it, kt, ut)\r\n+     {$ifdef OSANDROID}\r\n+     and not fProcessInfo.Init // /proc/stat may be denied\r\n+     {$endif OSANDROID} then\r\n     exit; // no system monitoring API, e.g. on oldest Windows\r\n   if aHistoryDepth <= 0 then\r\n     aHistoryDepth := 1;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19257\n+19266",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19257'\r\n+'2.4.19266'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 28,
+          "deletions": 29,
+          "patch": "@@ -5563,9 +5563,11 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n     Check(p.Start('sleep 30 & echo $!; sleep 30'), 'terminate');\r\n     bg := ReadFirstLinePid(p);\r\n     Check(ProcessExists(bg), 'terminate probe'); // validate ProcessExists()\r\n+    {$ifdef OSANDROID}\r\n     // a shell (e.g. Android mksh) and its forked children may catch and lose a\r\n     // SIGTERM received before execve() of both sleep commands: let them start\r\n     SleepHiRes(100);\r\n+    {$endif OSANDROID}\r\n     start := GetTickCount64;\r\n     Check(p.Terminate(5000), 'terminate');\r\n     CheckUtf8(GetTickCount64 - start < 3000, 'terminate delay');\r\n@@ -15389,25 +15391,11 @@ procedure TTestCoreBase.Debugging;\n     data: TSystemUseData;\r\n     idl, krn, usr: single;\r\n     su: TSystemUse;\r\n-    sys: boolean;\r\n+    sys, hasdelta: boolean;\r\n     {$ifdef OSLINUXANDROID}\r\n     stat: RawUtf8;\r\n     idleTicks: Int64;\r\n     {$endif OSLINUXANDROID}\r\n-\r\n-    procedure Spin(ms: integer); // consume some user CPU time\r\n-    var\r\n-      start, dummy: Int64;\r\n-    begin\r\n-      start := GetTickCount64;\r\n-      dummy := 0;\r\n-      repeat\r\n-        inc(dummy);\r\n-        DoPause;\r\n-      until GetTickCount64 - start >= ms;\r\n-      Check(dummy <> 0);\r\n-    end;\r\n-\r\n   begin\r\n     {$ifdef OSLINUXANDROID}\r\n     // deterministic /proc fixtures, including values above High(cardinal)\r\n@@ -15461,11 +15449,8 @@ procedure TTestCoreBase.Debugging;\n     {$ifdef OSLINUX}\r\n     Check(virt >= work, 'vsz>=rss');\r\n     {$endif OSLINUX}\r\n-    if fOwner.MultiThread then\r\n-      exit; // spining is not expected for quick tests\r\n-    Spin(100);\r\n     Check(RetrieveProcessInfo(pid, k2, u2, work, virt), 'self2');\r\n-    Check(k2 + u2 > k1 + u1, 'cpu time');\r\n+    Check((k2 >= k1) and (u2 >= u1), 'cpu time');\r\n     Check(not RetrieveProcessInfo($7ffffff0, k1, u1, work, virt), 'no pid');\r\n     // TProcessInfo\r\n     sys := RetrieveSystemTimes(pk, k2, u2);\r\n@@ -15481,18 +15466,30 @@ procedure TTestCoreBase.Debugging;\n       CheckSame(idl + krn + usr, 100, 0.01, 'sum');\r\n     {$endif OSWINDOWS}\r\n     Check(info.Start = sys, 'start');\r\n+    Check(info.PerSystem(idl, krn, usr) = sys, 'persystem');\r\n+    if sys then\r\n+      CheckSame(idl + krn + usr, 100, 0.01, 'sum2');\r\n     pk := 0;\r\n     pu := 0;\r\n     Check(info.PerProcess(pid, nil, data, pk, pu), 'perprocess1');\r\n-    Check(pk + pu > 0, 'prev');\r\n-    Spin(200);\r\n-    Check(info.Start = sys, 'start2');\r\n+    Check((data.Kernel = 0) and (data.User = 0), 'first sample');\r\n+    Check((pk >= 0) and (pu >= 0), 'prev');\r\n+    // simulate a previous CPU tick using the first (since boot) system sample\r\n+    hasdelta := (pk > 1) or (pu > 1);\r\n+    {$ifdef OSWINDOWS}\r\n+    hasdelta := hasdelta and (pk <> 0); // Windows requires PrevKernel <> 0\r\n+    {$endif OSWINDOWS}\r\n+    if pk > 1 then\r\n+      dec(pk);\r\n+    if pu > 1 then\r\n+      dec(pu);\r\n     Check(info.PerProcess(pid, nil, data, pk, pu), 'perprocess2');\r\n-    Check((data.Kernel + data.User > 0) = sys, 'percent');\r\n+    if not sys then\r\n+      Check((data.Kernel = 0) and (data.User = 0), 'no cpu')\r\n+    else if hasdelta then\r\n+      Check(data.Kernel + data.User > 0, 'percent');\r\n     Check(data.WorkKB > 0, 'data.workkb');\r\n-    Check(info.PerSystem(idl, krn, usr) = sys, 'persystem');\r\n-    if sys then\r\n-      CheckSame(idl + krn + usr, 100, 0.01, 'sum2');\r\n+    Check(info.Start = sys, 'start2');\r\n     {$ifdef OSLINUXANDROID}\r\n     pk := high(Int64);\r\n     pu := high(Int64);\r\n@@ -15505,12 +15502,14 @@ procedure TTestCoreBase.Debugging;\n     su := TSystemUse.Create(10);\r\n     try\r\n       su.OnTimerExecute(nil);\r\n-      Spin(200);\r\n       su.OnTimerExecute(nil);\r\n-      Check((su.Percent > 0) = sys, 'su.percent');\r\n+      Check(su.Data(data), 'su.data');\r\n+      if sys then\r\n+        Check(su.Percent >= 0, 'su.percent') // may be within the same CPU tick\r\n+      else\r\n+        Check(su.Percent = 0, 'su.percent');\r\n       Check(su.KB > 0, 'su.kb');\r\n       {$ifdef OSLINUXANDROID}\r\n-      data \n... [truncated, 153 more chars]",
+          "patch_truncated": true
+        }
+      ],
+      "guess": {
+        "category": "compat",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.perf"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "498bf60d25db68cd585d6db2ce710ed0d4bb4e74",
+      "short_sha": "498bf60d",
+      "subject": "Merge pull request #1115 from tobfel/fix/android-proc-stat-2.5",
+      "body": "core: TSystemUse now tracks the process RAM on Android",
+      "author": "ab",
+      "date": "2026-12-31T18:04:40Z",
+      "url": "https://github.com/synopse/mORMot2/commit/498bf60d25db68cd585d6db2ce710ed0d4bb4e74",
+      "parents": [
+        "abab93e8ccaec603349e947a9e91d42901e0ffc1",
+        "5b7a1bfc6e0a665862000cc0522aa0d8a28384ec"
+      ],
+      "stats": {
+        "additions": 27,
+        "deletions": 12,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -4119,6 +4119,7 @@ function RetrieveProcessInfo(PID: cardinal; out KernelTime, UserTime: Int64;\n /// return the system-wide time usage information\r\n // - under Windows, is a wrapper around GetSystemTimes() kernel API call\r\n // - will use /proc/stat on Linux, or kern.cp_time sysctl on BSD\r\n+// - returns false on Android, if /proc/stat access is denied to applications\r\n // - returned KernelTime includes IdleTime, as with GetSystemTimes() WinAPI\r\n // - on Linux, IdleTime includes iowait and steal (CPU unavailable to the guest),\r\n // and KernelTime also accounts for irq and softirq; guest is already in user/nice\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.perf.pas",
+          "status": "modified",
+          "additions": 11,
+          "deletions": 4,
+          "patch": "@@ -854,6 +854,7 @@   TSystemUseProcess = record\n   // - you should execute BackgroundExecute on a regular pace (e.g. every second)\r\n   // to gather low-level CPU and RAM information for the given set of processes\r\n   // - is able to keep an history of latest sample values\r\n+  // - on Android, CPU usage stays at 0 if /proc/stat access is denied by the OS\r\n   // - use Current class function to access a process-wide instance\r\n   TSystemUse = class(TObjectRWLightLock)\r\n   protected\r\n@@ -3713,9 +3714,14 @@ procedure TSystemUse.OnTimerExecute(Sender: TObject);\n begin\r\n   if (self = nil) or\r\n      (fProcess = nil) or\r\n-     (fHistoryDepth = 0) or\r\n-     not fProcessInfo.Start then\r\n+     (fHistoryDepth = 0) then\r\n     exit;\r\n+  {$ifdef OSANDROID}\r\n+  fProcessInfo.Start; // if /proc/stat is denied: CPU = 0 but RAM is available\r\n+  {$else}\r\n+  if not fProcessInfo.Start then\r\n+    exit;\r\n+  {$endif OSANDROID}\r\n   fTimer := Sender;\r\n   now := NowUtc;\r\n   fSafe.WriteLock;\r\n@@ -3746,8 +3752,9 @@ constructor TSystemUse.Create(const aProcessID: array of integer;\n begin\r\n   inherited Create; // may have been overriden\r\n   fProcesses.Init(TypeInfo(TSystemUseProcessDynArray), fProcess);\r\n-  if not RetrieveSystemTimes(it, kt, ut) then\r\n-    exit; // no system monitoring API on Linux or oldest Windows\r\n+  if not RetrieveSystemTimes(it, kt, ut) and\r\n+     not fProcessInfo.Init then // e.g. /proc/stat is denied on Android\r\n+    exit; // no system monitoring API, e.g. on oldest Windows\r\n   if aHistoryDepth <= 0 then\r\n     aHistoryDepth := 1;\r\n   fHistoryDepth := aHistoryDepth;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 15,
+          "deletions": 8,
+          "patch": "@@ -15389,6 +15389,7 @@ procedure TTestCoreBase.Debugging;\n     data: TSystemUseData;\r\n     idl, krn, usr: single;\r\n     su: TSystemUse;\r\n+    sys: boolean;\r\n     {$ifdef OSLINUXANDROID}\r\n     stat: RawUtf8;\r\n     idleTicks: Int64;\r\n@@ -15467,25 +15468,31 @@ procedure TTestCoreBase.Debugging;\n     Check(k2 + u2 > k1 + u1, 'cpu time');\r\n     Check(not RetrieveProcessInfo($7ffffff0, k1, u1, work, virt), 'no pid');\r\n     // TProcessInfo\r\n+    sys := RetrieveSystemTimes(pk, k2, u2);\r\n+    {$ifndef OSANDROID} // /proc/stat may be denied to Android applications\r\n+    Check(sys, 'system times');\r\n+    {$endif OSANDROID}\r\n     Check(info.Init, 'init');\r\n     {$ifdef OSWINDOWS}\r\n     Check(not info.PerSystem(idl, krn, usr), 'no Start');\r\n     {$else}\r\n-    Check(info.PerSystem(idl, krn, usr), 'since boot');\r\n-    CheckSame(idl + krn + usr, 100, 0.01, 'sum');\r\n+    Check(info.PerSystem(idl, krn, usr) = sys, 'since boot');\r\n+    if sys then\r\n+      CheckSame(idl + krn + usr, 100, 0.01, 'sum');\r\n     {$endif OSWINDOWS}\r\n-    Check(info.Start, 'start');\r\n+    Check(info.Start = sys, 'start');\r\n     pk := 0;\r\n     pu := 0;\r\n     Check(info.PerProcess(pid, nil, data, pk, pu), 'perprocess1');\r\n     Check(pk + pu > 0, 'prev');\r\n     Spin(200);\r\n-    Check(info.Start, 'start2');\r\n+    Check(info.Start = sys, 'start2');\r\n     Check(info.PerProcess(pid, nil, data, pk, pu), 'perprocess2');\r\n-    Check(data.Kernel + data.User > 0, 'percent');\r\n+    Check((data.Kernel + data.User > 0) = sys, 'percent');\r\n     Check(data.WorkKB > 0, 'data.workkb');\r\n-    Check(info.PerSystem(idl, krn, usr), 'persystem');\r\n-    CheckSame(idl + krn + usr, 100, 0.01, 'sum2');\r\n+    Check(info.PerSystem(idl, krn, usr) = sys, 'persystem');\r\n+    if sys then\r\n+      CheckSame(idl + krn + usr, 100, 0.01, 'sum2');\r\n     {$ifdef OSLINUXANDROID}\r\n     pk := high(Int64);\r\n     pu := high(Int64);\r\n@@ -15500,7 +15507,7 @@ procedure TTestCoreBase.Debugging;\n       su.OnTimerExecute(nil);\r\n       Spin(200);\r\n       su.OnTimerExecute(nil);\r\n-      Check(su.Percent > 0, 'su.percent');\r\n+      Check((su.Percent > 0) = sys, 'su.percent');\r\n       Check(su.KB > 0, 'su.kb');\r\n       {$ifdef OSLINUXANDROID}\r\n       data := su.Data;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.perf"
+      ],
+      "pr": 1115,
+      "is_merge": true
+    },
+    {
+      "sha": "abab93e8ccaec603349e947a9e91d42901e0ffc1",
+      "short_sha": "abab93e8",
+      "subject": "Merge pull request #1116 from tobfel/fix/android-terminate-test",
+      "body": "test: fixed TExternalProcess.Terminate() race on Android",
+      "author": "ab",
+      "date": "2026-12-31T18:03:13Z",
+      "url": "https://github.com/synopse/mORMot2/commit/abab93e8ccaec603349e947a9e91d42901e0ffc1",
+      "parents": [
+        "7dbfedaca533a24ce03f99fb6a95604844baf866",
+        "ff44c216c194c47f5c1ccd2a8d00b05128ee4c22"
+      ],
+      "stats": {
+        "additions": 3,
+        "deletions": 0,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 0,
+          "patch": "@@ -5563,6 +5563,9 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n     Check(p.Start('sleep 30 & echo $!; sleep 30'), 'terminate');\r\n     bg := ReadFirstLinePid(p);\r\n     Check(ProcessExists(bg), 'terminate probe'); // validate ProcessExists()\r\n+    // a shell (e.g. Android mksh) and its forked children may catch and lose a\r\n+    // SIGTERM received before execve() of both sleep commands: let them start\r\n+    SleepHiRes(100);\r\n     start := GetTickCount64;\r\n     Check(p.Terminate(5000), 'terminate');\r\n     CheckUtf8(GetTickCount64 - start < 3000, 'terminate delay');\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests"
+      ],
+      "units": [],
+      "pr": 1116,
+      "is_merge": true
+    },
+    {
+      "sha": "7dbfedaca533a24ce03f99fb6a95604844baf866",
+      "short_sha": "7dbfedac",
+      "subject": "Merge pull request #1117 from tobfel/feat/android-sqlite3-static",
+      "body": "db: static SQLite3 with encryption on Delphi Android64",
+      "author": "ab",
+      "date": "2026-12-31T18:02:20Z",
+      "url": "https://github.com/synopse/mORMot2/commit/7dbfedaca533a24ce03f99fb6a95604844baf866",
+      "parents": [
+        "46391e7e45a64e73e9f573cc58181ffc608c7d19",
+        "4793bee241a8e7a7d4fc6145578c3035b583c8e7"
+      ],
+      "stats": {
+        "additions": 209,
+        "deletions": 217,
+        "files": 7
+      },
+      "files": [
+        {
+          "path": "docs/ANDROID_OPENSSL.md",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -97,7 +97,7 @@ libssl.so\n ```\n \n `test/android/mormot2tests.deployproj` packages both files into the APK\n-`lib/arm64-v8a` folder, next to `libsqlite.so`. The build script\n+`lib/arm64-v8a` folder. The build script\n `test/android/build.cmd` checks that they exist before invoking MSBuild. See\n [`ANDROID-README.md`](../test/android/ANDROID-README.md) for all native library\n requirements.",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/db/mormot.db.raw.sqlite3.static.pas",
+          "status": "modified",
+          "additions": 192,
+          "deletions": 177,
+          "patch": "@@ -658,6 +658,20 @@ procedure __faststorefence;\n \r\n }\r\n \r\n+{$ifndef FPC}\r\n+{$if defined(WINARMDELPHI) or defined(OSANDROIDARM64)}\r\n+  // Delphi LLVM compilers link the engine from explicit external clauses\r\n+  {$define SQLITE3_EXTERNAL}\r\n+const\r\n+  SQLITE3_OBJ =\r\n+    {$ifdef WINARMDELPHI}\r\n+    'libsqlite3.a'; // native ARM64EC COFF\r\n+    {$else}\r\n+    '../../static/aarch64-android/sqlite3.o'; // ELF\r\n+    {$endif WINARMDELPHI}\r\n+{$ifend}\r\n+{$endif FPC}\r\n+\r\n const\r\n   CODEC_PBKDF2_SALT = 'J6CuDftfPr22FnYn';\r\n   // statically allocated TAes in lib/static/libsqlite3/sqlite3mc.c\r\n@@ -676,8 +690,8 @@ procedure CodecGenerateKey(var aes: TAes;\n   s.AssignTo(k, aes, {encrypt=}true);\r\n end;\r\n \r\n-function CodecGetReadKey(codec: pointer):  PAes; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function CodecGetWriteKey(codec: pointer): PAes; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+function CodecGetReadKey(codec: pointer):  PAes; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function CodecGetWriteKey(codec: pointer): PAes; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n \r\n procedure CodecGenerateReadKey(codec: pointer;\r\n   userPassword: PUtf8Char; passwordLength: integer); cdecl;\r\n@@ -779,14 +793,14 @@ function CodecTerm(codec: pointer): integer; cdecl;\n   result := SQLITE_OK;\r\n end;\r\n \r\n-{$ifdef WINARMDELPHI}\r\n+{$ifdef SQLITE3_EXTERNAL}\r\n exports\r\n   CodecGenerateReadKey,\r\n   CodecGenerateWriteKey,\r\n   CodecEncrypt,\r\n   CodecDecrypt,\r\n   CodecTerm;\r\n-{$endif WINARMDELPHI}\r\n+{$endif SQLITE3_EXTERNAL}\r\n \r\n function ChangeSqlEncryptTablePassWord(const FileName: TFileName;\r\n   const OldPassWord, NewPassword: RawUtf8): boolean;\r\n@@ -960,227 +974,228 @@ procedure OldSqlEncryptTablePassWordToPlain(const FileName: TFileName;\n end;\r\n \r\n function sqlite3_initialize: integer; cdecl; external\r\n-  {$ifdef WINARMDELPHI}'libsqlite3.a' dependency 'sqlite3-kernel32', 'sqlite3-ucrt'{$endif};\r\n-function sqlite3_shutdown: integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_open(filename: PUtf8Char; var DB: TSqlite3DB): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+  {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif}\r\n+  {$ifdef WINARMDELPHI}dependency 'sqlite3-kernel32', 'sqlite3-ucrt'{$endif};\r\n+function sqlite3_shutdown: integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_open(filename: PUtf8Char; var DB: TSqlite3DB): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n function sqlite3_open_v2(filename: PUtf8Char; var DB: TSqlite3DB; flags: integer;\r\n-  vfs: PUtf8Char): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_close(DB: TSqlite3DB): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_key(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_rekey(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+  vfs: PUtf8Char): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_close(DB: TSqlite3DB): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_key(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_rekey(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n function sqlite3_create_function(DB: TSqlite3DB; FunctionName: PUtf8Char;\r\n   nArg, eTextRep: integer; pApp: pointer; xFunc, xStep: TSqlFunctionFunc;\r\n-  xFinal: TSqlFunctionFinal): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+  xFinal: TSqlFunctionFinal): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n function\n... [truncated, 45633 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.defines.inc",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 3,
+          "patch": "@@ -1005,7 +1005,9 @@\n     {$define NOPATCHVMT}\r\n     // no static linking\r\n     {$define NOLIBCSTATIC}\r\n-    {$define NOSQLITE3STATIC}\r\n+    {$ifndef ANDROID64} // Delphi links static/aarch64-android/sqlite3.o\r\n+      {$define NOSQLITE3STATIC}\r\n+    {$endif ANDROID64}\r\n     {$define NOLIBDEFLATESTATIC}\r\n   {$endif NOASMBLOCK}\r\n \r\n@@ -1146,9 +1148,10 @@\n     {$define LIBDEFLATESTATIC}\r\n     {$define LIBQUICKJSSTATIC}\r\n   {$else}\r\n-    {$ifndef OSWINARM} // we provide our ARM64EC static for Delphi\r\n+    // we provide our ARM64EC and Android ARM64 statics for Delphi\r\n+    {$if not defined(OSWINARM) and not defined(OSANDROIDARM64)}\r\n       {$define NOSQLITE3STATIC}\r\n-    {$endif OSWINARM}\r\n+    {$ifend}\r\n     {$define NOLIBDEFLATESTATIC}\r\n     {$define NOLIBQUICKJSSTATIC}\r\n   {$ifend}\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/ANDROID-README.md",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 24,
+          "patch": "@@ -1,42 +1,22 @@\n # Android64 native libraries\n \n The FMX test project compiles with Delphi 13 and Android64. It also requires\n-three native ARM64 files in the repository's `static/arm64-v8a` directory:\n+two native ARM64 files in the repository's `static/arm64-v8a` directory:\n \n | File | Purpose | Source |\n | --- | --- | --- |\n | `libcrypto.so` | OpenSSL 3.x crypto library packaged in the APK | Build OpenSSL 3.x for Android ARM64 as described in [ANDROID_OPENSSL.md](../../docs/ANDROID_OPENSSL.md). |\n | `libssl.so` | OpenSSL 3.x TLS library packaged in the APK | Same OpenSSL build. |\n-| `libsqlite.so` | SQLite shared library packaged in the APK | Link the Android64 `libsqlite.a` supplied with Delphi as shown below. |\n+\n+SQLite3 with its encryption is statically linked from the\n+`static/aarch64-android/sqlite3.o` file of the mORMot 2 static archive.\n \n The `static` directory is ignored by Git. The libraries are not included in\n the project commit. Each developer must provide compatible ARM64 binaries\n before compiling or packaging `mormot2tests.dproj`. The project uses only\n relative paths to these files. Do not place machine-specific SDK paths in the\n project file.\n \n-## Build `libsqlite.so` from Delphi's archive\n-\n-Delphi supplies `libsqlite.a` under\n-`%BDS%\\lib\\android64\\release\\libsqlite.a`. Use the Android NDK's ARM64\n-`clang` to turn it into a shared library. For example, from a Windows command\n-prompt with `BDS` and `ANDROID_NDK_HOME` set:\n-\n-```bat\n-\"%ANDROID_NDK_HOME%\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang.exe\" ^\n-  --target=aarch64-linux-android23 ^\n-  --sysroot=\"%ANDROID_NDK_HOME%\\toolchains\\llvm\\prebuilt\\windows-x86_64\\sysroot\" ^\n-  -shared -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 ^\n-  -Wl,-soname,libsqlite.so -Wl,--whole-archive ^\n-  \"%BDS%\\lib\\android64\\release\\libsqlite.a\" ^\n-  -Wl,--no-whole-archive -o \"static\\arm64-v8a\\libsqlite.so\" -lc -lm -ldl\n-```\n-\n-Run the command from the repository root after creating `static\\arm64-v8a`.\n-The Delphi archive and the OpenSSL libraries must be compatible with the\n-Android64 compiler and NDK used for the APK. Check the redistribution terms\n-of any native binaries before sharing them.\n-\n ## Build and launch\n \n Run `test\\android\\build.cmd Debug` from the repository root,",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/README.md",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 1,
+          "patch": "@@ -9,7 +9,9 @@ these ARM64 files in `../../static/arm64-v8a`:\n \n - `libcrypto.so` (OpenSSL 3.x)\n - `libssl.so` (OpenSSL 3.x)\n-- `libsqlite.so`\n+\n+SQLite3 is statically linked from `../../static/aarch64-android/sqlite3.o`, as\n+included in the mORMot 2 static archive.\n \n Those native binaries are local dependencies in this repository's ignored\n `static` directory. See [ANDROID-README.md](ANDROID-README.md) for their",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/build.cmd",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 3,
+          "patch": "@@ -12,7 +12,7 @@ if /I not \"%CONFIG%\"==\"Debug\" if /I not \"%CONFIG%\"==\"Release\" (\n set \"NATIVE_DIR=%PROJECT_DIR%..\\..\\static\\arm64-v8a\"\n if not exist \"%NATIVE_DIR%\\libcrypto.so\" goto :missing_native\n if not exist \"%NATIVE_DIR%\\libssl.so\" goto :missing_native\n-if not exist \"%NATIVE_DIR%\\libsqlite.so\" goto :missing_native\n+if not exist \"%NATIVE_DIR%\\..\\aarch64-android\\sqlite3.o\" goto :missing_native\n \n if not defined BDS call :setup_delphi\n if errorlevel 1 exit /b 2\n@@ -23,15 +23,15 @@ if errorlevel 1 goto :build_failed\n msbuild.exe \"mormot2tests.dproj\" /nologo /verbosity:minimal /target:Deploy /property:Config=%CONFIG%;Platform=Android64\n if errorlevel 1 goto :build_failed\n if not exist \"%APK%\" goto :build_failed\n-powershell.exe -NoProfile -Command \"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:APK); try { foreach ($entry in @('classes.dex','lib/arm64-v8a/libmormot2tests.so','lib/arm64-v8a/libsqlite.so','lib/arm64-v8a/libcrypto.so','lib/arm64-v8a/libssl.so')) { if (-not $z.GetEntry($entry)) { Write-Error ('APK missing: ' + $entry); exit 1 } } } finally { $z.Dispose() }\"\n+powershell.exe -NoProfile -Command \"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:APK); try { foreach ($entry in @('classes.dex','lib/arm64-v8a/libmormot2tests.so','lib/arm64-v8a/libcrypto.so','lib/arm64-v8a/libssl.so')) { if (-not $z.GetEntry($entry)) { Write-Error ('APK missing: ' + $entry); exit 1 } } } finally { $z.Dispose() }\"\n if errorlevel 1 goto :invalid_apk\n popd\n echo APK: %APK%\n exit /b 0\n \n :missing_native\n echo Missing Android64 native libraries in \"%NATIVE_DIR%\".\n-echo Required: libcrypto.so, libssl.so, libsqlite.so\n+echo Required: libcrypto.so, libssl.so and ..\\aarch64-android\\sqlite3.o\n exit /b 2\n \n :build_failed",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/mormot2tests.deployproj",
+          "status": "modified",
+          "additions": 0,
+          "deletions": 8,
+          "patch": "@@ -1,14 +1,6 @@\n <Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n     <Import Condition=\"Exists('$(BDS)\\bin\\CodeGear.Deployment.targets')\" Project=\"$(BDS)\\bin\\CodeGear.Deployment.targets\"/>\n     <ItemGroup Condition=\"'$(Platform)'=='Android64'\">\n-        <DeployFile Include=\"..\\..\\static\\arm64-v8a\\libsqlite.so\">\n-            <RemoteDir>$(MSBuildProjectName)\\library\\lib\\arm64-v8a\\</RemoteDir>\n-            <RemoteName>libsqlite.so</RemoteName>\n-            <DeployClass>File</DeployClass>\n-            <Operation>1</Operation>\n-            <Overwrite>True</Overwrite>\n-            <Required>True</Required>\n-        </DeployFile>\n         <DeployFile Include=\"..\\..\\static\\arm64-v8a\\libcrypto.so\">\n             <RemoteDir>$(MSBuildProjectName)\\library\\lib\\arm64-v8a\\</RemoteDir>\n             <RemoteName>libcrypto.so</RemoteName>",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Database",
+        "Docs",
+        "Other",
+        "Tests"
+      ],
+      "units": [
+        "mormot.db.raw.sqlite3.static",
+        "mormot.defines"
+      ],
+      "pr": 1117,
+      "is_merge": true
+    },
+    {
+      "sha": "46391e7e45a64e73e9f573cc58181ffc608c7d19",
+      "short_sha": "46391e7e",
+      "subject": "Merge pull request #1114 from tobfel/fix/releaserows-test",
+      "body": "test: fixed random GPF in TTestExternalDatabase.SQLite3ReleaseRows",
+      "author": "ab",
+      "date": "2026-12-31T17:53:52Z",
+      "url": "https://github.com/synopse/mORMot2/commit/46391e7e45a64e73e9f573cc58181ffc608c7d19",
+      "parents": [
+        "e13ddb2c94eff43830c08db68e8aaab35ec16f4c",
+        "03ca251b48ad5515016d878da16a30dd5107aa71"
+      ],
+      "stats": {
+        "additions": 15,
+        "deletions": 10,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "test/test.orm.extdb.pas",
+          "status": "modified",
+          "additions": 15,
+          "deletions": 10,
+          "patch": "@@ -1893,8 +1893,6 @@ procedure TTestExternalDatabase.FailIbxRollback(Sender: TSqlDBConnection;\n procedure TTestExternalDatabase.ReleaseRows;\r\n var\r\n   props: TSqlDBSQLite3ConnectionProperties;\r\n-  rows: ISqlDBRows;\r\n-  i: integer;\r\n \r\n   procedure Exec(const sql: RawUtf8);\r\n   var\r\n@@ -1910,13 +1908,14 @@ procedure TTestExternalDatabase.ReleaseRows;\n     Check(msg = '', msg);\r\n   end;\r\n \r\n-begin\r\n-  // a cached SELECT whose rows were not all retrieved was still pending after\r\n-  // ReleaseRows, so DROP TABLE (and also ALTER TABLE DROP COLUMN since SQLite3\r\n-  // 3.55) did fail as SQLITE_LOCKED, even on another table\r\n-  props := TSqlDBSQLite3ConnectionProperties.Create(\r\n-    SQLITE_MEMORY_DATABASE_NAME, '', '', '');\r\n-  try\r\n+  procedure DoTests;\r\n+  var\r\n+    rows: ISqlDBRows;\r\n+    i: integer;\r\n+  begin\r\n+    // a cached SELECT whose rows were not all retrieved was still pending after\r\n+    // ReleaseRows, so DROP TABLE (and also ALTER TABLE DROP COLUMN since SQLite3\r\n+    // 3.55) did fail as SQLITE_LOCKED, even on another table\r\n     Exec('CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b TEXT)');\r\n     Exec('CREATE TABLE u(id INTEGER PRIMARY KEY)');\r\n     Exec('INSERT INTO t VALUES (1,''a'',''b''),(2,''c'',''d'')');\r\n@@ -1943,8 +1942,14 @@ procedure TTestExternalDatabase.ReleaseRows;\n     finally\r\n       TSynLog.Family.ExceptionIgnoreCurrentThread := false;\r\n     end;\r\n+  end;\r\n+\r\n+begin\r\n+  props := TSqlDBSQLite3ConnectionProperties.Create(\r\n+    SQLITE_MEMORY_DATABASE_NAME, '', '', '');\r\n+  try\r\n+    DoTests; // local sub-procedure to ensure all local interfaces are cleared\r\n   finally\r\n-    rows := nil;\r\n     props.Free;\r\n   end;\r\n end;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Tests"
+      ],
+      "units": [],
+      "pr": 1114,
+      "is_merge": true
+    },
+    {
+      "sha": "e13ddb2c94eff43830c08db68e8aaab35ec16f4c",
+      "short_sha": "e13ddb2c",
+      "subject": "core: enclose JSON boolean enum serialization in an object (#1076)",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T17:52:28Z",
+      "url": "https://github.com/synopse/mORMot2/commit/e13ddb2c94eff43830c08db68e8aaab35ec16f4c",
+      "parents": [
+        "8d8c2ec399f68d2ad957d313e08cdaa71e02fb21"
+      ],
+      "stats": {
+        "additions": 30,
+        "deletions": 3,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.json.pas",
+          "status": "modified",
+          "additions": 5,
+          "deletions": 1,
+          "patch": "@@ -5868,7 +5868,11 @@ procedure _JS_Enumeration(Data: PByte; const Ctxt: TJsonSaveContext);\n   begin\r\n     PS := c^.EnumInfo^.GetEnumNameOrd(Data^);\r\n     if twoEnumSetsAsBooleanInRecord in Ctxt.W.CustomOptions then\r\n-      Ctxt.AddShortBoolean(PS, true)\r\n+    begin\r\n+      Ctxt.W.BlockBegin('{', Ctxt.Options);\r\n+      Ctxt.AddShortBoolean(PS, true);\r\n+      Ctxt.W.BlockEnd('}', Ctxt.Options);\r\n+    end\r\n     else\r\n       Ctxt.AddShortEnum(PS); // may trim left\r\n     if woHumanReadableEnumSetAsComment in Ctxt.Options then\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19256\n+19257",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19256'\r\n+'2.4.19257'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.data.pas",
+          "status": "modified",
+          "additions": 23,
+          "deletions": 0,
+          "patch": "@@ -2388,6 +2388,11 @@   TNewRtti = record\n   TSimpleEnum = (enTest, enTest2);\n   TEnumSet = set of TSimpleEnum;\n \n+  TEnumJsonTest = packed record\n+    Kind: TSimpleEnum;\n+    Count: integer;\n+  end;\n+\n   // validate enums and sets with setter methods\n   TSimpleExample = class(TSynPersistent)\n   private\n@@ -3032,8 +3037,26 @@ procedure TTestCoreProcess.EncodeDecodeJSON;\n   var\n     x1, x2: TSimpleExample;\n     j: RawUtf8;\n+    rec: TEnumJsonTest;\n+    doc: TDocVariantData;\n+    kind: PDocVariantData;\n     ok: boolean;\n   begin\n+    Rtti.RegisterType(TypeInfo(TSimpleEnum));\n+    Rtti.RegisterFromText(TypeInfo(TEnumJsonTest), 'Kind:TSimpleEnum Count:integer');\n+    rec.Kind := enTest2;\n+    rec.Count := 7;\n+    SaveJson(rec, TypeInfo(TEnumJsonTest), TEXTWRITEROPTIONS_MUSTACHE, j);\n+    CheckEqual(j, '{Kind:{\"Test2\":true},Count:7}', 'issue #1076');\n+    if Check(doc.InitJsonInPlace(pointer(j), JSON_FAST_FLOAT) <> nil) then\n+    begin\n+      CheckEqual(doc.Count, 2);\n+      if Check(doc.GetValueIndex('Count') >= 0) then\n+        CheckEqual(doc.I['Count'], 7);\n+      if Check(doc.GetDocVariantByPath('Kind', kind)) then\n+        Check(kind^.B['Test2']);\n+    end;\n+    Rtti.RegisterFromText(TypeInfo(TEnumJsonTest), '');\n     x1 := TSimpleExample.Create;\n     x2 := TSimpleExample.Create;\n     try",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.json"
+      ],
+      "pr": 1076,
+      "is_merge": false
+    },
+    {
+      "sha": "8d8c2ec399f68d2ad957d313e08cdaa71e02fb21",
+      "short_sha": "8d8c2ec3",
+      "subject": "core: consistent UTF-8 comparisons on invalid bytes (#1074)",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T17:46:22Z",
+      "url": "https://github.com/synopse/mORMot2/commit/8d8c2ec399f68d2ad957d313e08cdaa71e02fb21",
+      "parents": [
+        "acdd132a86613e831106b25d8a11b1452d3a51bf"
+      ],
+      "stats": {
+        "additions": 129,
+        "deletions": 85,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.unicode.pas",
+          "status": "modified",
+          "additions": 65,
+          "deletions": 83,
+          "patch": "@@ -1881,6 +1881,7 @@ function Utf8IComp(u1, u2: PUtf8Char): PtrInt;\n // uses L1 and L2 as length for u1 and u2 respectively\r\n // - decode the UTF-8 content before using NormToUpper[] lookup table,\r\n // and will remove WinAnsi (Code Page 1252) accents during its comparison\r\n+// - malformed UTF-8 bytes are ordered before decoded values, by byte value\r\n // - consider Utf8ILCompReference() for Unicode 10.0 support\r\n function Utf8ILComp(u1, u2: PUtf8Char; L1, L2: cardinal): PtrInt;\r\n \r\n@@ -3013,6 +3014,7 @@ function Utf8ICompReference(u1, u2: PUtf8Char): PtrInt;\n // - won't call the Operating System, so is consistent on all platforms, and\r\n // don't require any temporary UTF-16 decoding\r\n // - has a branchless optimized process of 7-bit ASCII charset [a..z] -> [A..Z]\r\n+// - malformed UTF-8 bytes are ordered before decoded values, by byte value\r\n function Utf8ILCompReference(u1, u2: PUtf8Char; L1, L2: PtrInt): PtrInt;\r\n \r\n /// compare two UCS-4 strings\r\n@@ -7794,26 +7796,56 @@ function Utf8IComp(u1, u2: PUtf8Char): PtrInt;\n     result := 0;    // u1=u2\r\n end;\r\n \r\n+function Utf8ILDecodeHigh(U: PUtf8Char; L: PtrUInt; c: PtrInt;\r\n+  var extra: PtrInt): PtrInt; {$ifdef HASINLINE}inline;{$endif}\r\n+var\r\n+  i: PtrInt;\r\n+  v, b: cardinal;\r\n+begin\r\n+  extra := UTF8_TABLE.Lookup[c];\r\n+  if (extra <> UTF8_INVALID) and\r\n+     (PtrUInt(extra) <= L) then\r\n+  begin\r\n+    v := cardinal(c) and ($7f shr (extra + 1));\r\n+    for i := 0 to extra - 1 do\r\n+    begin\r\n+      b := byte(U[i]);\r\n+      if b and $c0 <> $80 then\r\n+      begin\r\n+        extra := 0; // handle invalid UTF-8 as raw byte\r\n+        result := c - 256; // return negative comparable value\r\n+        exit;\r\n+      end;\r\n+      v := (v shl 6) or (b and $3f);\r\n+    end;\r\n+    if v >= UTF8_TABLE.Extra[extra].minimum then\r\n+    begin\r\n+      result := v; // also supports the original UCS-4 range\r\n+      exit;\r\n+    end;\r\n+  end;\r\n+  extra := 0;\r\n+  result := c - 256;\r\n+end;\r\n+\r\n function Utf8ILComp(u1, u2: PUtf8Char; L1, L2: cardinal): PtrInt;\r\n var\r\n   c2: PtrInt;\r\n-  extra, i: integer;\r\n+  extra: PtrInt;\r\n   {$ifdef CPUX86NOTPIC}\r\n   table: TNormTableByte absolute NormToUpperByte;\r\n-  utf8: TUtf8Table absolute UTF8_TABLE;\r\n   {$else}\r\n   table: PByteArray;\r\n-  utf8: PUtf8Table;\r\n   {$endif CPUX86NOTPIC}\r\n label\r\n   neg, pos;\r\n begin\r\n   // fast UTF-8 comparison using the NormToUpper[] array for all 8-bit values\r\n   {$ifndef CPUX86NOTPIC}\r\n   table := @NormToUpperByte;\r\n-  utf8 := @UTF8_TABLE;\r\n   {$endif CPUX86NOTPIC}\r\n-  if u1 <> u2 then\r\n+  if (u1 <> u2) or\r\n+     (L1 <> L2) then\r\n     if (u1 <> nil) and\r\n        (L1 <> 0) then\r\n       if (u2 <> nil) and\r\n@@ -7847,55 +7879,31 @@ function Utf8ILComp(u1, u2: PUtf8Char; L1, L2: cardinal): PtrInt;\n           end\r\n           else\r\n           begin // Win-1252 case insensitive comparison\r\n-            extra := utf8.Lookup[result];\r\n-            if extra = UTF8_INVALID then\r\n-              goto neg; // invalid leading byte (allow full UTF-8/UCS-4 range)\r\n+            result := Utf8ILDecodeHigh(u1, L1, result, extra);\r\n             dec(L1, extra);\r\n-            if integer(L1) < 0 then\r\n-              goto neg;\r\n-            i := 0;\r\n-            repeat\r\n-              result := result shl 6;\r\n-              inc(result, ord(u1[i]));\r\n-              inc(i);\r\n-            until i = extra;\r\n             inc(u1, extra);\r\n-            dec(result, utf8.Extra[extra].offset);\r\n-            if result and $ffffff00 = 0 then // 8-bit to 32-bit upper conversion\r\n+            if PtrUInt(result) <= 255 then\r\n               result := table[result];\r\n           end;\r\n           // here result=NormToUpper[u1^]\r\n           inc(u2);\r\n           dec(L2);\r\n           if c2 <= $7f then\r\n-          begin\r\n-            dec(result, table[c2]);\r\n-            if result <> 0 then\r\n-              exit; // found unmatching char\r\n-          end\r\n+            c2 := table[c2]\r\n           else\r\n           begin\r\n-            extra := utf8.Lookup[c2];\r\n-            if extra = UTF8\n... [truncated, 4771 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19255\n+19256",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19255'\r\n+'2.4.19256'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 33,
+          "deletions": 0,
+          "patch": "@@ -992,6 +992,22 @@ procedure TTestCoreBase.Curr64;\n \r\n procedure TTestCoreBase.FastStringCompare;\r\n \r\n+  procedure CheckUtf8LengthCompare(const a, b: array of byte; expected: integer);\r\n+  var\r\n+    buf: array[0..7] of byte;\r\n+  begin\r\n+    // separate buffers: the identical-pointer shortcut would hide the bug\r\n+    MoveFast(b[0], buf[0], length(b));\r\n+    CheckEqual(ComparePtrInt(Utf8ILComp(pointer(@a[0]), pointer(@buf),\r\n+      length(a), length(b)), 0), expected, 'SYSTEMNOCASE #1074');\r\n+    CheckEqual(ComparePtrInt(Utf8ILComp(pointer(@buf), pointer(@a[0]),\r\n+      length(b), length(a)), 0), -expected);\r\n+    CheckEqual(ComparePtrInt(Utf8ILCompReference(pointer(@a[0]), pointer(@buf),\r\n+      length(a), length(b)), 0), expected, 'UNICODENOCASE #1074');\r\n+    CheckEqual(ComparePtrInt(Utf8ILCompReference(pointer(@buf), pointer(@a[0]),\r\n+      length(b), length(a)), 0), -expected);\r\n+  end;\r\n+\r\n   procedure _HasAnyChar(const text, forbidden: RawUtf8; expected: boolean = true);\r\n   var\r\n     any: TSynAnsicharSet;\r\n@@ -1011,7 +1027,24 @@ procedure TTestCoreBase.FastStringCompare;\n \r\n var\r\n   fn: TFileName;\r\n+  same: RawUtf8;\r\n begin\r\n+  CheckUtf8LengthCompare([$ff, ord('a')], [$ff, ord('a')], 0);\r\n+  CheckUtf8LengthCompare([$ff, ord('a')], [$ff, ord('A')], 0);\r\n+  CheckUtf8LengthCompare([$e2, $82], [$e2, $82], 0);\r\n+  CheckUtf8LengthCompare([$c2, ord('a')], [$c2, ord('A')], 0);\r\n+  CheckUtf8LengthCompare([$fe], [$ff], -1);\r\n+  CheckUtf8LengthCompare([$ff], [ord('a')], -1);\r\n+  CheckUtf8LengthCompare([$c0, $80], [0], -1); // overlong encoding\r\n+  CheckUtf8LengthCompare([$c3, $a9], [$c3, $89], 0); // valid folding\r\n+  CheckUtf8LengthCompare([$fe], [ord('a')], -1); // transitivity\r\n+  CheckUtf8LengthCompare([$ff], [$ff, ord('a')], -1);\r\n+  CheckUtf8LengthCompare([$fd, $bf, $bf, $bf, $bf, $bf],\r\n+    [$fd, $bf, $bf, $bf, $bf, $bf], 0); // legacy UCS-4 maximum\r\n+  CheckUtf8LengthCompare([$ff], [$fd, $bf, $bf, $bf, $bf, $bf], -1);\r\n+  same := 'abc';\r\n+  Check(Utf8ILComp(pointer(same), pointer(same), 2, 3) < 0);\r\n+  Check(Utf8ILCompReference(pointer(same), pointer(same), 2, 3) < 0);\r\n   CheckEqual(CompareText('', ''), 0);\r\n   Check(CompareText('abcd', '') > 0);\r\n   Check(CompareText('', 'abcd') < 0);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.orm.sqlite3.pas",
+          "status": "modified",
+          "additions": 29,
+          "deletions": 0,
+          "patch": "@@ -300,6 +300,30 @@ procedure InternalSQLFunctionCharIndex(Context: TSqlite3FunctionContext;\n \r\n procedure TTestSQLite3Engine.DatabaseDirectAccess;\r\n \r\n+  procedure InvalidUtf8Index(const collation: RawUtf8);\r\n+  var\r\n+    req: TSqlRequest;\r\n+  begin\r\n+    Demo.Execute('create table badutf8(id integer primary key, name text collate ' +\r\n+      collation + ')');\r\n+    try\r\n+      Demo.Execute('create index badutf8name on badutf8(name)');\r\n+      Demo.Execute('insert into badutf8 values(1,''guenter'')');\r\n+      Demo.Execute('insert into badutf8 values(2,cast(x''FF6D61726961'' as text))');\r\n+      CheckEqual(TrimU(req.ExecuteJson(Demo.DB,\r\n+        'select count(*) as n from badutf8 where name=cast(x''FF6D61726961'' as text)',\r\n+        true)), '[{\"n\":1}]', collation);\r\n+      req.Close;\r\n+      CheckEqual(TrimU(req.ExecuteJson(Demo.DB, 'pragma integrity_check', true)),\r\n+        '[{\"integrity_check\":\"ok\"}]', collation);\r\n+      req.Close;\r\n+      Demo.Execute('delete from badutf8 where id=2');\r\n+    finally\r\n+      req.Close;\r\n+      Demo.Execute('drop table badutf8');\r\n+    end;\r\n+  end;\r\n+\r\n   procedure InsertData(n: integer);\r\n   var\r\n     i: integer;\r\n@@ -404,6 +428,11 @@ procedure TTestSQLite3Engine.DatabaseDirectAccess;\n     CheckEqual(i1, 0, 'STMT_SCANSTATUS');\r\n   Demo.Synchronous := smOff;\r\n   Demo.LockingMode := lmExclusive;\r\n+  if ClassType = TTestSqliteMemory then\r\n+  begin\r\n+    InvalidUtf8Index('SYSTEMNOCASE');\r\n+    InvalidUtf8Index('UNICODENOCASE');\r\n+  end;\r\n   if ClassType = TTestSqliteFileMemoryMap then\r\n     Demo.MemoryMappedMB := 256; // will do nothing for SQLite3 < 3.7.17\r\n   R.Prepare(Demo.DB, 'select mod(?,?)');\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.unicode"
+      ],
+      "pr": 1074,
+      "is_merge": false
+    },
+    {
+      "sha": "acdd132a86613e831106b25d8a11b1452d3a51bf",
+      "short_sha": "acdd132a",
+      "subject": "core: check enabled administrator membership on Windows (#1033)",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T14:57:54Z",
+      "url": "https://github.com/synopse/mORMot2/commit/acdd132a86613e831106b25d8a11b1452d3a51bf",
+      "parents": [
+        "62e5dcc4350d3c0667b61e2b8eeebed43c8655ca"
+      ],
+      "stats": {
+        "additions": 29,
+        "deletions": 5,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.security.pas",
+          "status": "modified",
+          "additions": 27,
+          "deletions": 3,
+          "patch": "@@ -3598,9 +3598,9 @@ function CurrentUserHasAnyGroup(const sid: RawSidDynArray;\n function CurrentUserHasGroup(const name, domain, server: RawUtf8;\r\n   wtt: TWinTokenType = wttProcessUnLock): boolean; overload;\r\n \r\n-/// just a wrapper around CurrentUserHasGroup(wksBuiltinAdministrators)\r\n+/// check enabled Administrators membership in the current process token\r\n+// - unlike CurrentUserHasGroup(), excludes deny-only or disabled groups\r\n function CurrentUserIsAdmin: boolean;\r\n-  {$ifdef HASINLINE} inline; {$endif}\r\n \r\n /// retrieve the name and domain of a given SID\r\n // - returns stUndefined if the SID could not be resolved by LookupAccountSid()\r\n@@ -9587,6 +9587,13 @@ function LookupAccountNameW(lpSystemName, lpAccountName: PWideChar; Sid: PSID;\n   var peUse: DWord): BOOL;\r\n     stdcall; external advapi32;\r\n \r\n+function CheckTokenMembership(tok: THandle; sid: pointer; var member: BOOL): BOOL;\r\n+    stdcall; external advapi32;\r\n+\r\n+function DuplicateToken(ExistingTokenHandle: THandle;\r\n+  ImpersonationLevel: DWord; var DuplicateTokenHandle: THandle): BOOL;\r\n+    stdcall; external advapi32;\r\n+\r\n function GetComputerNameExW(NameType: DWord; lpbuffer: PWideChar; var nSize: DWord): BOOL;\r\n     stdcall; external kernel32;\r\n \r\n@@ -10291,8 +10298,25 @@ function CurrentUserHasGroup(const name, domain, server: RawUtf8;\n end;\r\n \r\n function CurrentUserIsAdmin: boolean;\r\n+var\r\n+  tok: TOpenToken;\r\n+  imp: THandle;\r\n+  member: BOOL;\r\n begin\r\n-  result := CurrentUserHasGroup(wksBuiltinAdministrators);\r\n+  result := false;\r\n+  tok.Open(wttProcessUnLock, TOKEN_QUERY or TOKEN_DUPLICATE);\r\n+  try\r\n+    if DuplicateToken(tok.Handle, ord(SecurityIdentification), imp) then\r\n+    try\r\n+      if CheckTokenMembership(imp,\r\n+          pointer(KnownRawSid(wksBuiltinAdministrators)), member) then\r\n+        result := member;\r\n+    finally\r\n+      CloseHandle(imp);\r\n+    end;\r\n+  finally\r\n+    tok.Close;\r\n+  end;\r\n end;\r\n \r\n function LookupSid(sid: PSid; out name, domain: RawUtf8;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19254\n+19255",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19254'\r\n+'2.4.19255'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "compat",
+        "severity": "low"
+      },
+      "areas": [
+        "Core"
+      ],
+      "units": [
+        "mormot.core.os.security"
+      ],
+      "pr": 1033,
+      "is_merge": false
+    },
+    {
+      "sha": "62e5dcc4350d3c0667b61e2b8eeebed43c8655ca",
+      "short_sha": "62e5dcc4",
+      "subject": "os: atomically open or create unlocked log aliases (#1032)",
+      "body": "- as cross-platform implementation",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T14:12:48Z",
+      "url": "https://github.com/synopse/mORMot2/commit/62e5dcc4350d3c0667b61e2b8eeebed43c8655ca",
+      "parents": [
+        "ce10056efbb157c4d82ff39fcbeb82bbc20ee9a8"
+      ],
+      "stats": {
+        "additions": 107,
+        "deletions": 21,
+        "files": 5
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.delphi.pas",
+          "status": "modified",
+          "additions": 14,
+          "deletions": 1,
+          "patch": "@@ -148,6 +148,9 @@ procedure RTLEventWaitFor(state: TEvent; timeout: cint); overload;\n   O_RDONLY          = O_RDONLY;\r\n   O_WRONLY          = O_WRONLY;\r\n   O_RDWR            = O_RDWR;\r\n+  O_CREAT           = Posix.Fcntl.O_CREAT;\r\n+  LOCK_EX           = 2;\r\n+  LOCK_NB           = 4;\r\n   O_NONBLOCK        = O_NONBLOCK;\r\n   SEEK_CUR          = SEEK_CUR;\r\n   FIONREAD          = FIONREAD;\r\n@@ -229,7 +232,9 @@ function fprename(old, new: PAnsiChar): cint;\n function fpsymlink(old, new: PAnsiChar): cint;\r\n function fprmdir(path: PAnsiChar): cint;\r\n function fpchmod(path: PAnsiChar; mode: cint): cint;\r\n-function fpopen(path: PAnsiChar; mode: cint): cint;\r\n+function fpopen(path: PAnsiChar; mode: cint): cint; overload;\r\n+function fpopen(path: PAnsiChar; flags, mode: cint): cint; overload;\r\n+function fpflock(fd, operation: cint): cint; cdecl;\r\n function fpwrite(fd: cint; buf: pointer; n: PtrInt): PtrInt;\r\n function fpread(fd: cint; buf: pointer; n: PtrInt): PtrInt;\r\n function fpioctl(fd, ndx: cint; data: pointer): cint;\r\n@@ -728,6 +733,14 @@ function fpopen(path: PAnsiChar; mode: cint): cint;\n   result := __open(path, mode);\r\n end;\r\n \r\n+function fpopen(path: PAnsiChar; flags, mode: cint): cint;\r\n+begin\r\n+  result := __open(path, flags, mode);\r\n+end;\r\n+\r\n+function fpflock(fd, operation: cint): cint; cdecl;\r\n+  external clib name 'flock';\r\n+\r\n function fpwrite(fd: cint; buf: pointer; n: PtrInt): PtrInt;\r\n begin\r\n   result := __write(fd, buf, n);\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 15,
+          "deletions": 18,
+          "patch": "@@ -3536,7 +3536,7 @@   TFileStreamEx = class(THandleStream)\n   TFileStreamNoWriteError = class(TFileStreamEx)\r\n   public\r\n     /// open for writing, potentially with alternate unlocked file names\r\n-    // - use fmCreate if aFileName does not exists, or fmOpenWrite otherwise\r\n+    // - atomically open or create the file without truncating existing content\r\n     // - on error, will try up to aAliases alternate '<filename>-locked<#>.<ext>'\r\n     constructor CreateAndRenameIfLocked(\r\n       var aFileName: TFileName; aAliases: integer = 3);\r\n@@ -8463,7 +8463,7 @@ constructor TFileStreamNoWriteError.CreateAndRenameIfLocked(\n \r\n   function CanOpenWrite: boolean;\r\n   begin\r\n-    h := FileOpen(aFileName, fmOpenReadWrite or fmShareRead);\r\n+    h := FileOpenOrCreateForLog(aFileName);\r\n     result := ValidHandle(h);\r\n     if not result then\r\n       err := GetLastSystemError;\r\n@@ -8473,27 +8473,24 @@ constructor TFileStreamNoWriteError.CreateAndRenameIfLocked(\n   h := INVALID_HANDLE_VALUE;\r\n   err := seSuccess;\r\n   if not CanOpenWrite then\r\n-    if FileExists(aFileName) then\r\n+  begin\r\n+    fn := aFileName; // keep original file name for locked ChangeFileExt()\r\n+    ext := ExtractExt(aFileName);\r\n+    for retry := 1 to aAliases do\r\n     begin\r\n-      fn := aFileName; // keep original file name for locked ChangeFileExt()\r\n-      ext := ExtractExt(aFileName);\r\n-      for retry := 1 to aAliases do\r\n+      if err = seBusy then\r\n       begin\r\n-        if err = seBusy then\r\n-        begin\r\n-          // file was locked: wait a little for a background process and retry\r\n-          SleepHiRes(50);\r\n-          if CanOpenWrite then\r\n-            break;\r\n-        end;\r\n-        // file can't be opened: try '<filename>-locked<#>.<ext>' alternatives\r\n-        aFileName := ChangeFileExt(fn, '-locked' + IntToStr(retry) + ext);\r\n+        // file was locked: wait a little for a background process and retry\r\n+        SleepHiRes(50);\r\n         if CanOpenWrite then\r\n           break;\r\n       end;\r\n-    end\r\n-    else\r\n-      h := FileCreate(aFileName, fmShareRead); // likely to raise EOSException\r\n+      // try opening or creating '<filename>-locked<#>.<ext>'\r\n+      aFileName := ChangeFileExt(fn, '-locked' + IntToStr(retry) + ext);\r\n+      if CanOpenWrite then\r\n+        break;\r\n+    end;\r\n+  end;\r\n   CreateFromHandle(h, aFileName); // raise EOSException on invalid h\r\n end;\r\n \r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.posix.inc",
+          "status": "modified",
+          "additions": 26,
+          "deletions": 0,
+          "patch": "@@ -1997,6 +1997,32 @@ begin\n   end;\r\n end;\r\n \r\n+// open/create without truncation, then take an exclusive non-blocking lock\r\n+function FileOpenOrCreateForLog(const aFileName: TFileName): THandle;\r\n+var\r\n+  err: integer;\r\n+  {$ifdef UNICODE}\r\n+  tmp: TFNTemp;\r\n+  {$endif UNICODE}\r\n+begin\r\n+  if aFileName = '' then\r\n+  begin\r\n+    result := INVALID_HANDLE_VALUE;\r\n+    exit;\r\n+  end;\r\n+  result := FpOpen(\r\n+    {$ifdef UNICODE}PosixFN(aFileName, tmp){$else}pointer(aFileName){$endif},\r\n+    O_RDWR or O_CREAT, S_IRUSR or S_IWUSR or S_IRGRP or S_IROTH);\r\n+  if ValidHandle(result) and\r\n+     (FpFlock(result, LOCK_EX or LOCK_NB) <> 0) then\r\n+  begin\r\n+    err := fpgeterrno;\r\n+    FpClose(result);\r\n+    fpseterrno(err); // preserve the lock error\r\n+    result := INVALID_HANDLE_VALUE;\r\n+  end;\r\n+end;\r\n+\r\n procedure StatTimeMS(const st: TStat; out time: TUnixMSTime); inline;\r\n begin // no local conversion needed\r\n   time := QWord(st.st_mtime) * MilliSecsPerSec +\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.os.windows.inc",
+          "status": "modified",
+          "additions": 12,
+          "deletions": 0,
+          "patch": "@@ -1300,6 +1300,18 @@ begin\n       FileShare(aMode), nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);\r\n end;\r\n \r\n+// atomically open or create without truncating another writer's log\r\n+function FileOpenOrCreateForLog(const aFileName: TFileName): THandle;\r\n+var\r\n+  tmp: TW32Temp;\r\n+begin\r\n+  if aFileName = '' then\r\n+    result := INVALID_HANDLE_VALUE\r\n+  else\r\n+    result := CreateFileW(W32(aFileName, tmp), GENERIC_READ or GENERIC_WRITE,\r\n+      FILE_SHARE_READ, nil, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);\r\n+end;\r\n+\r\n function FileSetDateFrom(const Dest: TFileName; SourceHandle: THandle): boolean;\r\n var\r\n   ft: TFileTime;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19253\n+19254",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19253'\r\n+'2.4.19254'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 38,
+          "deletions": 0,
+          "patch": "@@ -1406,11 +1406,49 @@ procedure TTestCoreBase.IniFiles;\n end;\r\n \r\n procedure TTestCoreBase.Files;\r\n+\r\n+  procedure LogFileAliases;\r\n+  var\r\n+    fn, alias, expected: TFileName;\r\n+    first, second: TFileStreamNoWriteError;\r\n+    a, b: AnsiChar;\r\n+  begin\r\n+    fn := TemporaryFileName(WorkDir, 'log-lock-test', 'log');\r\n+    expected := ChangeFileExt(fn, '-locked1.log');\r\n+    first := nil;\r\n+    second := nil;\r\n+    a := 'a';\r\n+    b := 'b';\r\n+    try\r\n+      alias := fn;\r\n+      first := TFileStreamNoWriteError.CreateAndRenameIfLocked(alias);\r\n+      Check(alias = fn);\r\n+      first.WriteBuffer(a, 1);\r\n+      alias := fn;\r\n+      second := TFileStreamNoWriteError.CreateAndRenameIfLocked(alias, 1);\r\n+      Check(alias = expected, 'issue #1032');\r\n+      second.WriteBuffer(b, 1);\r\n+      FreeAndNil(second);\r\n+      FreeAndNil(first);\r\n+      Check(StringFromFile(fn) = 'a');\r\n+      Check(StringFromFile(expected) = 'b');\r\n+      alias := fn;\r\n+      first := TFileStreamNoWriteError.CreateAndRenameIfLocked(alias);\r\n+      CheckEqual(first.Size, 1, 'no truncation');\r\n+    finally\r\n+      second.Free;\r\n+      first.Free;\r\n+      DeleteFile(expected);\r\n+      DeleteFile(fn);\r\n+    end;\r\n+  end;\r\n+\r\n var\r\n   src, dst, bak, lnk: TFileName;\r\n   h: THandle;\r\n   t: TUnixTime;\r\n begin\r\n+  LogFileAliases;\r\n   src := TemporaryFileName(WorkDir, 'replace-file-test');\r\n   dst := src + '.dst';\r\n   bak := dst + '.bak';\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.os.delphi",
+        "mormot.core.os.posix",
+        "mormot.core.os.windows"
+      ],
+      "pr": 1032,
+      "is_merge": false
+    },
+    {
+      "sha": "ce10056efbb157c4d82ff39fcbeb82bbc20ee9a8",
+      "short_sha": "ce10056e",
+      "subject": "db: never retry a statement on a lost transaction (#1010)",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T14:07:06Z",
+      "url": "https://github.com/synopse/mORMot2/commit/ce10056efbb157c4d82ff39fcbeb82bbc20ee9a8",
+      "parents": [
+        "e31d770255b6c869e4b44a15557fc5b74b8bf0e8"
+      ],
+      "stats": {
+        "additions": 101,
+        "deletions": 7,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/db/mormot.db.sql.pas",
+          "status": "modified",
+          "additions": 27,
+          "deletions": 4,
+          "patch": "@@ -1530,6 +1530,7 @@   TSqlDBConnectionProperties = class\n     /// intercept connection errors at statement preparation and try to reconnect\r\n     // - i.e. detect TSqlDBConnection.LastErrorWasAboutConnection in\r\n     // TSqlDBConnection.NewStatementPrepared\r\n+    // - never retry a statement belonging to a lost transaction\r\n     // - warning: no connection shall still be used on the background (e.g. in\r\n     // multi-threaded applications), or some unexpected issues may occur - see\r\n     // AcquireExecutionMode[] recommendations in ConnectionTimeOutMinutes\r\n@@ -7296,7 +7297,12 @@ procedure TSqlDBStatement.Prepare(const aSql: RawUtf8; ExpectResults: boolean);\n     fExpectResults := ExpectResults;\r\n     if (fConnection <> nil) and\r\n        not fConnection.IsConnected then\r\n+    begin\r\n+      if fConnection.InTransaction then\r\n+        ESqlDBException.RaiseUtf8('%: connection lost during transaction',\r\n+          [fConnection]);\r\n       fConnection.Connect;\r\n+    end;\r\n   finally\r\n     Connection.InternalProcess(speNonActive);\r\n   end;\r\n@@ -7646,7 +7652,7 @@ function TSqlDBConnection.NewStatementPrepared(const aSql: RawUtf8;\n   AllowReconnect: boolean): ISqlDBStatement;\r\n var\r\n   stmt: TSqlDBStatement;\r\n-  iscacheable, tocache: boolean;\r\n+  iscacheable, tocache, wasintransaction: boolean;\r\n   ndx, altern: integer;\r\n   cachedsql: RawUtf8;\r\n \r\n@@ -7659,6 +7665,9 @@ function TSqlDBConnection.NewStatementPrepared(const aSql: RawUtf8;\n     try\r\n       InternalProcess(speActive);\r\n       try\r\n+        if wasintransaction and\r\n+           not IsConnected then // NewStatement/Prepare may reconnect implicitly\r\n+          ESqlDBException.RaiseUtf8('%: connection lost during transaction', [self]);\r\n         stmt := NewStatement;\r\n         if iscacheable then\r\n           include(stmt.fCache, scPossible);\r\n@@ -7706,6 +7715,17 @@ function TSqlDBConnection.NewStatementPrepared(const aSql: RawUtf8;\n         result := nil;\r\n         ExceptionUtf8(E, fErrorMessage);\r\n         fErrorException := PPointer(E)^;\r\n+        if wasintransaction and\r\n+           (LastErrorWasAboutConnection or\r\n+            not IsConnected) then\r\n+          // invalidate the lost transaction, never prepare on a new session\r\n+          try\r\n+            Disconnect;\r\n+          except\r\n+            on cleanup: Exception do\r\n+              SynDBLog.Add.Log(sllWarning, 'NewStatementPrepared: disconnect failed %',\r\n+                [cleanup], self);\r\n+          end;\r\n         if doraise then\r\n           raise;\r\n       end;\r\n@@ -7716,6 +7736,7 @@ function TSqlDBConnection.NewStatementPrepared(const aSql: RawUtf8;\n   result := nil;\r\n   fErrorMessage := '';\r\n   fErrorException := nil;\r\n+  wasintransaction := false;\r\n   if length(aSql) < 5 then\r\n     exit;\r\n   // statements prepared on a lost connection are invalid: e.g. Zeos clears\r\n@@ -7806,9 +7827,11 @@ function TSqlDBConnection.NewStatementPrepared(const aSql: RawUtf8;\n   if fProperties.ReconnectAfterConnectionError and\r\n      AllowReconnect then\r\n   begin\r\n-    TryPrepare({doraise=}false);\r\n-    if result <> nil then\r\n-      exit; // success\r\n+    wasintransaction := InTransaction;\r\n+    TryPrepare({doraise=}wasintransaction and RaiseExceptionOnError);\r\n+    if wasintransaction or\r\n+       (result <> nil) then\r\n+      exit; // never retry a statement belonging to a transaction\r\n     if LastErrorWasAboutConnection then\r\n     try\r\n       SynDBLog.Add.Log(sllDB, 'NewStatementPrepared: reconnect after %',\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19252\n+19253",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19252'\r\n+'2.4.19253'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.orm.extdb.pas",
+          "status": "modified",
+          "additions": 72,
+          "deletions": 1,
+          "patch": "@@ -106,6 +106,8 @@   TTestExternalDatabase = class(TSynTestCase)\n     procedure SharedTransactionCommitFailure;\r\n     /// NewStatementPrepared() cache after a connection lost without Disconnect\r\n     procedure StatementCacheLostConnection;\r\n+    /// never retry a statement on a lost transaction\r\n+    procedure StatementLostTransaction;\r\n     /// ReleaseRows should close the SQLite3 cursor of a cached statement\r\n     procedure ReleaseRows;\r\n     /// split an external BATCH DELETE and clear the associated references\r\n@@ -240,7 +242,7 @@   TSqlDBSQLite3ConnectionLost = class(TSqlDBSQLite3Connection)\n   protected\r\n     procedure CacheChanged(Sender: TObject);\r\n   public\r\n-    Lost: boolean;\r\n+    Lost, LoseOnNewStatement: boolean;\r\n     Created, Destroyed, PublishedRefCount, BoundIDs: integer;\r\n     procedure WatchCachePublication;\r\n     function IsConnected: boolean; override;\r\n@@ -318,6 +320,12 @@ function TSqlDBSQLite3ConnectionLost.IsConnected: boolean;\n \r\n function TSqlDBSQLite3ConnectionLost.NewStatement: TSqlDBStatement;\r\n begin\r\n+  if LoseOnNewStatement then\r\n+  begin\r\n+    LoseOnNewStatement := false;\r\n+    Lost := true;\r\n+    raise ESynLogSilent.Create('forced connection loss');\r\n+  end;\r\n   Lost := false; // as TSqlDBZeosConnection.NewStatement reconnects\r\n   inc(Created);\r\n   result := TSqlDBSQLite3StatementCounted.Create(self);\r\n@@ -2310,6 +2318,69 @@ procedure TTestExternalDatabase.StatementCacheLostConnection;\n   end;\r\n end;\r\n \r\n+procedure TTestExternalDatabase.StatementLostTransaction;\r\n+var\r\n+  props: TSqlDBSQLite3ConnectionProperties;\r\n+  conn: TSqlDBSQLite3ConnectionLost;\r\n+  stmt: ISqlDBStatement;\r\n+  raised: TClass;\r\n+\r\n+  procedure Reconnect;\r\n+  begin\r\n+    stmt := conn.NewStatementPrepared('select 1', true, true);\r\n+    Check(stmt <> nil, 'next independent statement reconnects');\r\n+    stmt := nil;\r\n+  end;\r\n+\r\n+begin\r\n+  props := TSqlDBSQLite3ConnectionPropertiesLost.Create(\r\n+    SQLITE_MEMORY_DATABASE_NAME, '', '', '');\r\n+  TSynLog.Family.ExceptionIgnoreCurrentThread := true;\r\n+  try\r\n+    props.ReconnectAfterConnectionError := true;\r\n+    conn := props.NewConnection as TSqlDBSQLite3ConnectionLost;\r\n+    try\r\n+      conn.Connect;\r\n+      conn.StartTransaction;\r\n+      conn.LoseOnNewStatement := true;\r\n+      raised := nil;\r\n+      try\r\n+        stmt := conn.NewStatementPrepared('select 1', true, true);\r\n+      except\r\n+        on E: Exception do\r\n+          raised := E.ClassType;\r\n+      end;\r\n+      Check(raised = ESynLogSilent, 'issue #1010: original error');\r\n+      Check(stmt = nil, 'no retry');\r\n+      stmt := nil;\r\n+      CheckEqual(conn.TransactionCount, 0, 'lost transaction reset');\r\n+      Check(not conn.IsConnected);\r\n+      Reconnect;\r\n+      conn.StartTransaction;\r\n+      conn.LoseOnNewStatement := true;\r\n+      stmt := conn.NewStatementPrepared('select 2', true, false);\r\n+      Check(stmt = nil, 'non-raising path');\r\n+      stmt := nil;\r\n+      Check(conn.LastErrorException = ESynLogSilent);\r\n+      Check(not conn.IsConnected);\r\n+      Reconnect;\r\n+      conn.StartTransaction;\r\n+      conn.Lost := true; // already lost before entering NewStatementPrepared\r\n+      stmt := conn.NewStatementPrepared('select 3', true, false);\r\n+      Check(stmt = nil, 'no implicit reconnect');\r\n+      stmt := nil;\r\n+      CheckEqual(conn.TransactionCount, 0);\r\n+      Reconnect;\r\n+    finally\r\n+      stmt := nil;\r\n+      conn.Free;\r\n+    end;\r\n+  finally\r\n+    props.Free;\r\n+    TSynLog.Family.ExceptionIgnoreCurrentThread := false;\r\n+  end;\r\n+end;\r\n+\r\n procedure TTestExternalDatabase.NextIDSelectMaxFailure;\r\n var\r\n   model: TOrmModel;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Database",
+        "Tests"
+      ],
+      "units": [
+        "mormot.db.sql"
+      ],
+      "pr": 1010,
+      "is_merge": false
+    },
+    {
+      "sha": "e31d770255b6c869e4b44a15557fc5b74b8bf0e8",
+      "short_sha": "e31d7702",
+      "subject": "db: handle doubled SQL quotes when inlining parameters (#1003)",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T14:02:35Z",
+      "url": "https://github.com/synopse/mORMot2/commit/e31d770255b6c869e4b44a15557fc5b74b8bf0e8",
+      "parents": [
+        "b7a7b6ac8a370fe01acbc1be2004ac8a37bb01fe"
+      ],
+      "stats": {
+        "additions": 46,
+        "deletions": 9,
+        "files": 2
+      },
+      "files": [
+        {
+          "path": "src/db/mormot.db.sql.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 5,
+          "patch": "@@ -7150,15 +7150,13 @@ function GotoNextParam(P: PUtf8Char): PUtf8Char;\n     if (c = #0) or\r\n        (c = '?') then\r\n       break;\r\n-    if (c = '''') and\r\n-       (P[1] <> '''') then\r\n+    if c = '''' then\r\n     begin\r\n-      repeat // ignore ? inside ' quotes\r\n+      repeat // ignore ? inside ' quotes (doubled quotes = adjacent strings)\r\n         inc(P);\r\n         c := P^;\r\n       until (c = #0) or\r\n-            ((c = '''') and\r\n-             (P[1] <> ''''));\r\n+            (c = '''');\r\n       if c = #0 then\r\n         break;\r\n     end;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19251\n+19252",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19251'\r\n+'2.4.19252'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.orm.extdb.pas",
+          "status": "modified",
+          "additions": 41,
+          "deletions": 2,
+          "patch": "@@ -98,14 +98,16 @@   TTestExternalDatabase = class(TSynTestCase)\n     procedure DBPropertiesPersistence;\r\n     /// NewStatementPrepared() when NewStatement itself raises an exception\r\n     procedure NewStatementFailure;\r\n+    /// handle doubled SQL quotes when inlining parameters\r\n+    procedure SqlInlinedQuotes;\r\n     /// EngineLockedNextID() when 'select max(ID)' fails (e.g. connection lost)\r\n     procedure NextIDSelectMaxFailure;\r\n     /// SharedTransaction() when the actual Commit fails\r\n     procedure SharedTransactionCommitFailure;\r\n     /// NewStatementPrepared() cache after a connection lost without Disconnect\r\n     procedure StatementCacheLostConnection;\r\n     /// ReleaseRows should close the SQLite3 cursor of a cached statement\r\n-    procedure SQLite3ReleaseRows;\r\n+    procedure ReleaseRows;\r\n     /// split an external BATCH DELETE and clear the associated references\r\n     procedure BatchDelete;\r\n     /// initialize needed RESTful client (and server) instances\r\n@@ -1776,6 +1778,43 @@ procedure TTestExternalDatabase._SynDBRemote;\n   end;\r\n end;\r\n \r\n+procedure TTestExternalDatabase.SqlInlinedQuotes;\r\n+var\r\n+  props: TSqlDBSQLite3ConnectionProperties;\r\n+  stmt: ISqlDBStatement;\r\n+  level: TSynLogLevels;\r\n+\r\n+  procedure Test(const sql, expected: RawUtf8);\r\n+  begin\r\n+    stmt := props.NewThreadSafeStatementPrepared(sql, true);\r\n+    if CheckFailed(stmt <> nil) then\r\n+      exit;\r\n+    stmt.BindTextU(1, 'first');\r\n+    stmt.BindTextU(2, 'second');\r\n+    CheckEqual(stmt.Instance.SqlWithInlinedParams, expected, 'issue #1003');\r\n+    stmt := nil;\r\n+  end;\r\n+\r\n+begin\r\n+  level := SynDBLog.Family.Level;\r\n+  SynDBLog.Family.Level := level + [sllSQL];\r\n+  props := nil;\r\n+  try\r\n+    props := TSqlDBSQLite3ConnectionProperties.Create(\r\n+      SQLITE_MEMORY_DATABASE_NAME, '', '', '');\r\n+    Test('select '''' as e, ? as a, ? as b',\r\n+      'select '''' as e, ''first'' as a, ''second'' as b');\r\n+    Test('select ''it''''s ?'' as e, ?, ?',\r\n+      'select ''it''''s ?'' as e, ''first'', ''second''');\r\n+    Test('select '''' as e, ?, '''' as f, ?',\r\n+      'select '''' as e, ''first'', '''' as f, ''second''');\r\n+  finally\r\n+    stmt := nil;\r\n+    props.Free;\r\n+    SynDBLog.Family.Level := level;\r\n+  end;\r\n+end;\r\n+\r\n procedure TTestExternalDatabase.NewStatementFailure;\r\n var\r\n   props: TSqlDBConnectionProperties;\r\n@@ -1843,7 +1882,7 @@ procedure TTestExternalDatabase.FailIbxRollback(Sender: TSqlDBConnection;\n end;\r\n {$endif USEIBX}\r\n \r\n-procedure TTestExternalDatabase.SQLite3ReleaseRows;\r\n+procedure TTestExternalDatabase.ReleaseRows;\r\n var\r\n   props: TSqlDBSQLite3ConnectionProperties;\r\n   rows: ISqlDBRows;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Database",
+        "Tests"
+      ],
+      "units": [
+        "mormot.db.sql"
+      ],
+      "pr": 1003,
+      "is_merge": false
+    },
+    {
+      "sha": "ff44c216c194c47f5c1ccd2a8d00b05128ee4c22",
+      "short_sha": "ff44c216",
+      "subject": "test: fixed TExternalProcess.Terminate() race on Android",
+      "body": "- SIGTERM was sent within the few milliseconds in which the shell and its\n  just forked children still catch it, so Terminate() had to use SIGKILL",
+      "author": "tf",
+      "date": "2026-12-31T10:16:59Z",
+      "url": "https://github.com/synopse/mORMot2/commit/ff44c216c194c47f5c1ccd2a8d00b05128ee4c22",
+      "parents": [
+        "b7a7b6ac8a370fe01acbc1be2004ac8a37bb01fe"
+      ],
+      "stats": {
+        "additions": 3,
+        "deletions": 0,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 0,
+          "patch": "@@ -5492,6 +5492,9 @@ procedure TTestCoreBase.DoTExternalProcess(Sender: TObject);\n     Check(p.Start('sleep 30 & echo $!; sleep 30'), 'terminate');\r\n     bg := ReadFirstLinePid(p);\r\n     Check(ProcessExists(bg), 'terminate probe'); // validate ProcessExists()\r\n+    // a shell (e.g. Android mksh) and its forked children may catch and lose a\r\n+    // SIGTERM received before execve() of both sleep commands: let them start\r\n+    SleepHiRes(100);\r\n     start := GetTickCount64;\r\n     Check(p.Terminate(5000), 'terminate');\r\n     CheckUtf8(GetTickCount64 - start < 3000, 'terminate delay');\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Tests"
+      ],
+      "units": [],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "03ca251b48ad5515016d878da16a30dd5107aa71",
+      "short_sha": "03ca251b",
+      "subject": "test: fixed random GPF in TTestExternalDatabase.SQLite3ReleaseRows",
+      "body": "- hidden ISqlDBRows temporaries of props.Execute() were released after\n  props.Free: use a local sub-procedure, as in the other tests",
+      "author": "tf",
+      "date": "2026-12-31T10:16:56Z",
+      "url": "https://github.com/synopse/mORMot2/commit/03ca251b48ad5515016d878da16a30dd5107aa71",
+      "parents": [
+        "b7a7b6ac8a370fe01acbc1be2004ac8a37bb01fe"
+      ],
+      "stats": {
+        "additions": 15,
+        "deletions": 10,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "test/test.orm.extdb.pas",
+          "status": "modified",
+          "additions": 15,
+          "deletions": 10,
+          "patch": "@@ -1846,8 +1846,6 @@ procedure TTestExternalDatabase.FailIbxRollback(Sender: TSqlDBConnection;\n procedure TTestExternalDatabase.SQLite3ReleaseRows;\r\n var\r\n   props: TSqlDBSQLite3ConnectionProperties;\r\n-  rows: ISqlDBRows;\r\n-  i: integer;\r\n \r\n   procedure Exec(const sql: RawUtf8);\r\n   var\r\n@@ -1863,13 +1861,14 @@ procedure TTestExternalDatabase.SQLite3ReleaseRows;\n     Check(msg = '', msg);\r\n   end;\r\n \r\n-begin\r\n-  // a cached SELECT whose rows were not all retrieved was still pending after\r\n-  // ReleaseRows, so DROP TABLE (and also ALTER TABLE DROP COLUMN since SQLite3\r\n-  // 3.55) did fail as SQLITE_LOCKED, even on another table\r\n-  props := TSqlDBSQLite3ConnectionProperties.Create(\r\n-    SQLITE_MEMORY_DATABASE_NAME, '', '', '');\r\n-  try\r\n+  procedure DoTests;\r\n+  var\r\n+    rows: ISqlDBRows;\r\n+    i: integer;\r\n+  begin\r\n+    // a cached SELECT whose rows were not all retrieved was still pending after\r\n+    // ReleaseRows, so DROP TABLE (and also ALTER TABLE DROP COLUMN since SQLite3\r\n+    // 3.55) did fail as SQLITE_LOCKED, even on another table\r\n     Exec('CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b TEXT)');\r\n     Exec('CREATE TABLE u(id INTEGER PRIMARY KEY)');\r\n     Exec('INSERT INTO t VALUES (1,''a'',''b''),(2,''c'',''d'')');\r\n@@ -1896,8 +1895,14 @@ procedure TTestExternalDatabase.SQLite3ReleaseRows;\n     finally\r\n       TSynLog.Family.ExceptionIgnoreCurrentThread := false;\r\n     end;\r\n+  end;\r\n+\r\n+begin\r\n+  props := TSqlDBSQLite3ConnectionProperties.Create(\r\n+    SQLITE_MEMORY_DATABASE_NAME, '', '', '');\r\n+  try\r\n+    DoTests; // local sub-procedure to ensure all local interfaces are cleared\r\n   finally\r\n-    rows := nil;\r\n     props.Free;\r\n   end;\r\n end;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "high"
+      },
+      "areas": [
+        "Tests"
+      ],
+      "units": [],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "4793bee241a8e7a7d4fc6145578c3035b583c8e7",
+      "short_sha": "4793bee2",
+      "subject": "db: static SQLite3 with encryption on Delphi Android64",
+      "body": "- link static/aarch64-android/sqlite3.o from Delphi, as already done for\n  Windows ARM64EC, instead of requiring an external libsqlite.so\n- SQLite3 encryption was not available on Delphi Android64, and a supplied\n  password was ignored\n- the Android test APK does not need libsqlite.so any more",
+      "author": "tf",
+      "date": "2026-12-31T10:16:55Z",
+      "url": "https://github.com/synopse/mORMot2/commit/4793bee241a8e7a7d4fc6145578c3035b583c8e7",
+      "parents": [
+        "b7a7b6ac8a370fe01acbc1be2004ac8a37bb01fe"
+      ],
+      "stats": {
+        "additions": 209,
+        "deletions": 217,
+        "files": 7
+      },
+      "files": [
+        {
+          "path": "docs/ANDROID_OPENSSL.md",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -97,7 +97,7 @@ libssl.so\n ```\n \n `test/android/mormot2tests.deployproj` packages both files into the APK\n-`lib/arm64-v8a` folder, next to `libsqlite.so`. The build script\n+`lib/arm64-v8a` folder. The build script\n `test/android/build.cmd` checks that they exist before invoking MSBuild. See\n [`ANDROID-README.md`](../test/android/ANDROID-README.md) for all native library\n requirements.",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/db/mormot.db.raw.sqlite3.static.pas",
+          "status": "modified",
+          "additions": 192,
+          "deletions": 177,
+          "patch": "@@ -658,6 +658,20 @@ procedure __faststorefence;\n \r\n }\r\n \r\n+{$ifndef FPC}\r\n+{$if defined(WINARMDELPHI) or defined(OSANDROIDARM64)}\r\n+  // Delphi LLVM compilers link the engine from explicit external clauses\r\n+  {$define SQLITE3_EXTERNAL}\r\n+const\r\n+  SQLITE3_OBJ =\r\n+    {$ifdef WINARMDELPHI}\r\n+    'libsqlite3.a'; // native ARM64EC COFF\r\n+    {$else}\r\n+    '../../static/aarch64-android/sqlite3.o'; // ELF\r\n+    {$endif WINARMDELPHI}\r\n+{$ifend}\r\n+{$endif FPC}\r\n+\r\n const\r\n   CODEC_PBKDF2_SALT = 'J6CuDftfPr22FnYn';\r\n   // statically allocated TAes in lib/static/libsqlite3/sqlite3mc.c\r\n@@ -676,8 +690,8 @@ procedure CodecGenerateKey(var aes: TAes;\n   s.AssignTo(k, aes, {encrypt=}true);\r\n end;\r\n \r\n-function CodecGetReadKey(codec: pointer):  PAes; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function CodecGetWriteKey(codec: pointer): PAes; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+function CodecGetReadKey(codec: pointer):  PAes; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function CodecGetWriteKey(codec: pointer): PAes; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n \r\n procedure CodecGenerateReadKey(codec: pointer;\r\n   userPassword: PUtf8Char; passwordLength: integer); cdecl;\r\n@@ -779,14 +793,14 @@ function CodecTerm(codec: pointer): integer; cdecl;\n   result := SQLITE_OK;\r\n end;\r\n \r\n-{$ifdef WINARMDELPHI}\r\n+{$ifdef SQLITE3_EXTERNAL}\r\n exports\r\n   CodecGenerateReadKey,\r\n   CodecGenerateWriteKey,\r\n   CodecEncrypt,\r\n   CodecDecrypt,\r\n   CodecTerm;\r\n-{$endif WINARMDELPHI}\r\n+{$endif SQLITE3_EXTERNAL}\r\n \r\n function ChangeSqlEncryptTablePassWord(const FileName: TFileName;\r\n   const OldPassWord, NewPassword: RawUtf8): boolean;\r\n@@ -960,227 +974,228 @@ procedure OldSqlEncryptTablePassWordToPlain(const FileName: TFileName;\n end;\r\n \r\n function sqlite3_initialize: integer; cdecl; external\r\n-  {$ifdef WINARMDELPHI}'libsqlite3.a' dependency 'sqlite3-kernel32', 'sqlite3-ucrt'{$endif};\r\n-function sqlite3_shutdown: integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_open(filename: PUtf8Char; var DB: TSqlite3DB): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+  {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif}\r\n+  {$ifdef WINARMDELPHI}dependency 'sqlite3-kernel32', 'sqlite3-ucrt'{$endif};\r\n+function sqlite3_shutdown: integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_open(filename: PUtf8Char; var DB: TSqlite3DB): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n function sqlite3_open_v2(filename: PUtf8Char; var DB: TSqlite3DB; flags: integer;\r\n-  vfs: PUtf8Char): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_close(DB: TSqlite3DB): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_key(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n-function sqlite3_rekey(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+  vfs: PUtf8Char): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_close(DB: TSqlite3DB): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_key(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n+function sqlite3_rekey(DB: TSqlite3DB; key: pointer; keyLen: integer): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n function sqlite3_create_function(DB: TSqlite3DB; FunctionName: PUtf8Char;\r\n   nArg, eTextRep: integer; pApp: pointer; xFunc, xStep: TSqlFunctionFunc;\r\n-  xFinal: TSqlFunctionFinal): integer; cdecl; external {$ifdef WINARMDELPHI}'libsqlite3.a'{$endif};\r\n+  xFinal: TSqlFunctionFinal): integer; cdecl; external {$ifdef SQLITE3_EXTERNAL}SQLITE3_OBJ{$endif};\r\n function\n... [truncated, 45633 more chars]",
+          "patch_truncated": true
+        },
+        {
+          "path": "src/mormot.defines.inc",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 3,
+          "patch": "@@ -1005,7 +1005,9 @@\n     {$define NOPATCHVMT}\r\n     // no static linking\r\n     {$define NOLIBCSTATIC}\r\n-    {$define NOSQLITE3STATIC}\r\n+    {$ifndef ANDROID64} // Delphi links static/aarch64-android/sqlite3.o\r\n+      {$define NOSQLITE3STATIC}\r\n+    {$endif ANDROID64}\r\n     {$define NOLIBDEFLATESTATIC}\r\n   {$endif NOASMBLOCK}\r\n \r\n@@ -1146,9 +1148,10 @@\n     {$define LIBDEFLATESTATIC}\r\n     {$define LIBQUICKJSSTATIC}\r\n   {$else}\r\n-    {$ifndef OSWINARM} // we provide our ARM64EC static for Delphi\r\n+    // we provide our ARM64EC and Android ARM64 statics for Delphi\r\n+    {$if not defined(OSWINARM) and not defined(OSANDROIDARM64)}\r\n       {$define NOSQLITE3STATIC}\r\n-    {$endif OSWINARM}\r\n+    {$ifend}\r\n     {$define NOLIBDEFLATESTATIC}\r\n     {$define NOLIBQUICKJSSTATIC}\r\n   {$ifend}\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/ANDROID-README.md",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 24,
+          "patch": "@@ -1,42 +1,22 @@\n # Android64 native libraries\n \n The FMX test project compiles with Delphi 13 and Android64. It also requires\n-three native ARM64 files in the repository's `static/arm64-v8a` directory:\n+two native ARM64 files in the repository's `static/arm64-v8a` directory:\n \n | File | Purpose | Source |\n | --- | --- | --- |\n | `libcrypto.so` | OpenSSL 3.x crypto library packaged in the APK | Build OpenSSL 3.x for Android ARM64 as described in [ANDROID_OPENSSL.md](../../docs/ANDROID_OPENSSL.md). |\n | `libssl.so` | OpenSSL 3.x TLS library packaged in the APK | Same OpenSSL build. |\n-| `libsqlite.so` | SQLite shared library packaged in the APK | Link the Android64 `libsqlite.a` supplied with Delphi as shown below. |\n+\n+SQLite3 with its encryption is statically linked from the\n+`static/aarch64-android/sqlite3.o` file of the mORMot 2 static archive.\n \n The `static` directory is ignored by Git. The libraries are not included in\n the project commit. Each developer must provide compatible ARM64 binaries\n before compiling or packaging `mormot2tests.dproj`. The project uses only\n relative paths to these files. Do not place machine-specific SDK paths in the\n project file.\n \n-## Build `libsqlite.so` from Delphi's archive\n-\n-Delphi supplies `libsqlite.a` under\n-`%BDS%\\lib\\android64\\release\\libsqlite.a`. Use the Android NDK's ARM64\n-`clang` to turn it into a shared library. For example, from a Windows command\n-prompt with `BDS` and `ANDROID_NDK_HOME` set:\n-\n-```bat\n-\"%ANDROID_NDK_HOME%\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang.exe\" ^\n-  --target=aarch64-linux-android23 ^\n-  --sysroot=\"%ANDROID_NDK_HOME%\\toolchains\\llvm\\prebuilt\\windows-x86_64\\sysroot\" ^\n-  -shared -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 ^\n-  -Wl,-soname,libsqlite.so -Wl,--whole-archive ^\n-  \"%BDS%\\lib\\android64\\release\\libsqlite.a\" ^\n-  -Wl,--no-whole-archive -o \"static\\arm64-v8a\\libsqlite.so\" -lc -lm -ldl\n-```\n-\n-Run the command from the repository root after creating `static\\arm64-v8a`.\n-The Delphi archive and the OpenSSL libraries must be compatible with the\n-Android64 compiler and NDK used for the APK. Check the redistribution terms\n-of any native binaries before sharing them.\n-\n ## Build and launch\n \n Run `test\\android\\build.cmd Debug` from the repository root,",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/README.md",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 1,
+          "patch": "@@ -9,7 +9,9 @@ these ARM64 files in `../../static/arm64-v8a`:\n \n - `libcrypto.so` (OpenSSL 3.x)\n - `libssl.so` (OpenSSL 3.x)\n-- `libsqlite.so`\n+\n+SQLite3 is statically linked from `../../static/aarch64-android/sqlite3.o`, as\n+included in the mORMot 2 static archive.\n \n Those native binaries are local dependencies in this repository's ignored\n `static` directory. See [ANDROID-README.md](ANDROID-README.md) for their",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/build.cmd",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 3,
+          "patch": "@@ -12,7 +12,7 @@ if /I not \"%CONFIG%\"==\"Debug\" if /I not \"%CONFIG%\"==\"Release\" (\n set \"NATIVE_DIR=%PROJECT_DIR%..\\..\\static\\arm64-v8a\"\n if not exist \"%NATIVE_DIR%\\libcrypto.so\" goto :missing_native\n if not exist \"%NATIVE_DIR%\\libssl.so\" goto :missing_native\n-if not exist \"%NATIVE_DIR%\\libsqlite.so\" goto :missing_native\n+if not exist \"%NATIVE_DIR%\\..\\aarch64-android\\sqlite3.o\" goto :missing_native\n \n if not defined BDS call :setup_delphi\n if errorlevel 1 exit /b 2\n@@ -23,15 +23,15 @@ if errorlevel 1 goto :build_failed\n msbuild.exe \"mormot2tests.dproj\" /nologo /verbosity:minimal /target:Deploy /property:Config=%CONFIG%;Platform=Android64\n if errorlevel 1 goto :build_failed\n if not exist \"%APK%\" goto :build_failed\n-powershell.exe -NoProfile -Command \"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:APK); try { foreach ($entry in @('classes.dex','lib/arm64-v8a/libmormot2tests.so','lib/arm64-v8a/libsqlite.so','lib/arm64-v8a/libcrypto.so','lib/arm64-v8a/libssl.so')) { if (-not $z.GetEntry($entry)) { Write-Error ('APK missing: ' + $entry); exit 1 } } } finally { $z.Dispose() }\"\n+powershell.exe -NoProfile -Command \"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:APK); try { foreach ($entry in @('classes.dex','lib/arm64-v8a/libmormot2tests.so','lib/arm64-v8a/libcrypto.so','lib/arm64-v8a/libssl.so')) { if (-not $z.GetEntry($entry)) { Write-Error ('APK missing: ' + $entry); exit 1 } } } finally { $z.Dispose() }\"\n if errorlevel 1 goto :invalid_apk\n popd\n echo APK: %APK%\n exit /b 0\n \n :missing_native\n echo Missing Android64 native libraries in \"%NATIVE_DIR%\".\n-echo Required: libcrypto.so, libssl.so, libsqlite.so\n+echo Required: libcrypto.so, libssl.so and ..\\aarch64-android\\sqlite3.o\n exit /b 2\n \n :build_failed",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/android/mormot2tests.deployproj",
+          "status": "modified",
+          "additions": 0,
+          "deletions": 8,
+          "patch": "@@ -1,14 +1,6 @@\n <Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n     <Import Condition=\"Exists('$(BDS)\\bin\\CodeGear.Deployment.targets')\" Project=\"$(BDS)\\bin\\CodeGear.Deployment.targets\"/>\n     <ItemGroup Condition=\"'$(Platform)'=='Android64'\">\n-        <DeployFile Include=\"..\\..\\static\\arm64-v8a\\libsqlite.so\">\n-            <RemoteDir>$(MSBuildProjectName)\\library\\lib\\arm64-v8a\\</RemoteDir>\n-            <RemoteName>libsqlite.so</RemoteName>\n-            <DeployClass>File</DeployClass>\n-            <Operation>1</Operation>\n-            <Overwrite>True</Overwrite>\n-            <Required>True</Required>\n-        </DeployFile>\n         <DeployFile Include=\"..\\..\\static\\arm64-v8a\\libcrypto.so\">\n             <RemoteDir>$(MSBuildProjectName)\\library\\lib\\arm64-v8a\\</RemoteDir>\n             <RemoteName>libcrypto.so</RemoteName>",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "compat",
+        "severity": "low"
+      },
+      "areas": [
+        "Database",
+        "Docs",
+        "Other",
+        "Tests"
+      ],
+      "units": [
+        "mormot.db.raw.sqlite3.static",
+        "mormot.defines"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "b7a7b6ac8a370fe01acbc1be2004ac8a37bb01fe",
+      "short_sha": "b7a7b6ac",
+      "subject": "lib: added optional pin parameter to PKCS#11 signature",
+      "body": "",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T10:07:32Z",
+      "url": "https://github.com/synopse/mORMot2/commit/b7a7b6ac8a370fe01acbc1be2004ac8a37bb01fe",
+      "parents": [
+        "19aa5f49eeb287ca316852ba0418965de00265c1"
+      ],
+      "stats": {
+        "additions": 42,
+        "deletions": 5,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/lib/mormot.lib.pkcs11.pas",
+          "status": "modified",
+          "additions": 40,
+          "deletions": 3,
+          "patch": "@@ -2244,9 +2244,12 @@   TPkcs11 = class(TSynPersistent)\n     function GetRandom(Len: PtrInt): RawByteString;\r\n     /// digitally sign a memory buffer using a supplied Private Key\r\n     // - you must supply a mechanism - method won't setup any default parameter\r\n+    // - a non-empty pin enables re-authentication for CKA_ALWAYS_AUTHENTICATE\r\n+    // keys; a protected authentication path will handle PIN entry itself\r\n+    // - an empty pin preserves the default signing behavior\r\n     // - return the signature as a binary blob\r\n     function Sign(Data: pointer; Len: PtrInt; PrivKey: CK_OBJECT_HANDLE;\r\n-      var Mechanism: CK_MECHANISM): RawByteString;\r\n+      var Mechanism: CK_MECHANISM; const pin: RawUtf8 = ''): RawByteString;\r\n     /// decapsulate a KEM ciphertext to a temporary extractable session secret\r\n     // - requires the PKCS#11 v3.2 interface and a token allowing CKA_VALUE\r\n     // - the temporary object is destroyed immediately, even on failure\r\n@@ -4353,10 +4356,14 @@ function TPkcs11.GetRandom(Len: PtrInt): RawByteString;\n end;\r\n \r\n function TPkcs11.Sign(Data: pointer; Len: PtrInt; PrivKey: CK_OBJECT_HANDLE;\r\n-  var Mechanism: CK_MECHANISM): RawByteString;\r\n+  var Mechanism: CK_MECHANISM; const pin: RawUtf8): RawByteString;\r\n var\r\n   reslen: CK_ULONG;\r\n-  empty: byte;\r\n+  empty, auth: byte;\r\n+  attr: CK_ATTRIBUTE;\r\n+  rv: CK_RVULONG;\r\n+  info: CK_TOKEN_INFO;\r\n+  protectedpath: boolean;\r\n begin\r\n   FastAssignNew(result);\r\n   if (Len < 0) or\r\n@@ -4368,7 +4375,37 @@ function TPkcs11.Sign(Data: pointer; Len: PtrInt; PrivKey: CK_OBJECT_HANDLE;\n   if Data = nil then\r\n     Data := @empty; // pure ML-DSA can sign an empty message\r\n   EnsureSession('Sign');\r\n+  auth := 0;\r\n+  protectedpath := false;\r\n+  if pin <> '' then\r\n+  begin\r\n+    attr._type := ToULONG(CKA_ALWAYS_AUTHENTICATE);\r\n+    attr.pValue := @auth;\r\n+    attr.ulValueLen := SizeOf(auth);\r\n+    rv := fC.GetAttributeValue(fSession, PrivKey, @attr, 1);\r\n+    if rv = CKR_INVALID then\r\n+      auth := 0 // older PKCS#11 libraries may not support this attribute\r\n+    else\r\n+    begin\r\n+      Check(rv, 'GetAttributeValue');\r\n+      if (attr.ulValueLen <> SizeOf(auth)) or\r\n+         (auth > 1) then\r\n+        Check(ToULONG(CKR_ATTRIBUTE_VALUE_INVALID), 'GetAttributeValue');\r\n+      if auth <> 0 then\r\n+      begin\r\n+        Check(fC.GetTokenInfo(fSessionSlot, info), 'GetTokenInfo');\r\n+        protectedpath := CKF_PROTECTED_AUTHENTICATION_PATH in\r\n+          CKT_FLAGS(cardinal(info.flags));\r\n+      end;\r\n+    end;\r\n+  end;\r\n   Check(fC.SignInit(fSession, Mechanism, PrivKey), 'SignInit');\r\n+  if auth <> 0 then\r\n+    if protectedpath then\r\n+      Check(fC.Login(fSession, CKU_CONTEXT_SPECIFIC, nil, 0), 'ContextLogin')\r\n+    else\r\n+      Check(fC.Login(fSession, CKU_CONTEXT_SPECIFIC,\r\n+        pointer(pin), length(pin)), 'ContextLogin');\r\n   Check(fC.Sign(fSession, Data, Len, nil, reslen), 'Sign');\r\n   SetLength(result, reslen);\r\n   Check(fC.Sign(fSession, Data, Len, pointer(result), reslen), 'Sign');\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19250\n+19251",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19250'\r\n+'2.4.19251'\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "feature",
+        "severity": "medium"
+      },
+      "areas": [
+        "External libs"
+      ],
+      "units": [
+        "mormot.lib.pkcs11"
+      ],
+      "pr": 11,
+      "is_merge": false
+    },
+    {
+      "sha": "19aa5f49eeb287ca316852ba0418965de00265c1",
+      "short_sha": "19aa5f49",
+      "subject": "db: some fixes about static compilation",
+      "body": "- also re-generated and re-uploaded the statics from scratch",
+      "author": "Arnaud Bouchez",
+      "date": "2026-12-31T09:57:13Z",
+      "url": "https://github.com/synopse/mORMot2/commit/19aa5f49eeb287ca316852ba0418965de00265c1",
+      "parents": [
+        "7f5b672093cfda51e049b7e9999a01088d5ff46c"
+      ],
+      "stats": {
+        "additions": 6,
+        "deletions": 5,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/mormot.commit-num.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-19241\n+19250",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/mormot.commit.inc",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-'2.4.19241'\r\n+'2.4.19250'\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "static/mormot2static.7z.sha256",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-89591acba8d4b5795a01bfca5ebc1974bfea7791092444cb90fc6ff5d5312c37  mormot2static.7z\n+75198972cb4d1ab86fae9b12b4cb245ba7862706acebcc917c37e4ff697ef2dc  mormot2static.7z",
+          "patch_truncated": false
+        },
+        {
+          "path": "static/mormot2static.tgz.sha256",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -1 +1 @@\n-26412e1d3fd091328cd1b451af99279ac5fd8f2c6c50943d05865c80f95372e2  mormot2static.tgz\n+00e57f3e3573e5c0a2d21abca975273745471f7e50b14a4428ec8f533d486652  mormot2static.tgz",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.orm.extdb.pas",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -1884,7 +1884,8 @@ procedure TTestExternalDatabase.SQLite3ReleaseRows;\n         rows.ReleaseRows; // no-op\r\n         rows := nil;\r\n       end;\r\n-      Exec('ALTER TABLE t DROP COLUMN b');\r\n+      if sqlite3.VersionNumber >= 3035000000 then // DROP COLUMN since 3.35\r\n+        Exec('ALTER TABLE t DROP COLUMN b');\r\n       Exec('DROP TABLE u');\r\n       rows := props.Execute('select count(*) from t', []);\r\n       Check(rows.Step, 'count');\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Database",
+        "Static libs",
+        "Tests"
+      ],
+      "units": [],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "7f5b672093cfda51e049b7e9999a01088d5ff46c",
+      "short_sha": "7f5b6720",
+      "subject": "Merge pull request #1111 from zen010101/pr25-130-windows-static-link",
+      "body": "db: fix static SQLite3 linking on Windows when FPC reuses .ppu files",
+      "author": "ab",
+      "date": "2026-12-31T09:36:07Z",
+      "url": "https://github.com/synopse/mORMot2/commit/7f5b672093cfda51e049b7e9999a01088d5ff46c",
+      "parents": [
+        "814f8b3d4133fd7b1819925ff97a23ace66b20f2",
+        "ff7d72b3d8402feb59ff33e50c187c4ef3647292"
+      ],
+      "stats": {
+        "additions": 4,
+        "deletions": 4,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/db/mormot.db.raw.sqlite3.static.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 4,
+          "patch": "@@ -200,18 +200,18 @@ implementation\n \r\n   {$ifdef OSWINDOWS}\r\n     {$ifdef CPUINTEL}\r\n-      // libkernel32.a should be linked after libsqlite3.a: use another path than\r\n-      // mormot.lib.static.pas because FPC ignores any duplicated library name\r\n+      // libkernel32.a should be read after libsqlite3.a: \"shared\" ensures it,\r\n+      // even if mormot.lib.static.pas also links it and units come from .ppu\r\n       {$ifdef CPU64}\r\n         {$linklib ..\\..\\static\\x86_64-win64\\libsqlite3.a}\r\n-        {$linklib ..\\..\\static\\.\\x86_64-win64\\libkernel32.a}\r\n+        {$linklib ..\\..\\static\\x86_64-win64\\libkernel32.a, shared}\r\n       {$else}\r\n         {$ifdef SQLITE3_LEGACYXP}\r\n           {$linklib ..\\..\\static\\i386-win32\\libsqlite3legacyxp.a}\r\n         {$else}\r\n           {$linklib ..\\..\\static\\i386-win32\\libsqlite3.a}\r\n         {$endif SQLITE3_LEGACYXP}\r\n-        {$linklib ..\\..\\static\\.\\i386-win32\\libkernel32.a}\r\n+        {$linklib ..\\..\\static\\i386-win32\\libkernel32.a, shared}\r\n       {$endif CPU64}\r\n     {$else}\r\n       {$ifdef OSWINARM}\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "chore",
+        "severity": "low"
+      },
+      "areas": [
+        "Database"
+      ],
+      "units": [
+        "mormot.db.raw.sqlite3.static"
+      ],
+      "pr": 1111,
+      "is_merge": true
+    },
+    {
+      "sha": "ff7d72b3d8402feb59ff33e50c187c4ef3647292",
+      "short_sha": "ff7d72b3",
+      "subject": "db: fix static SQLite3 linking on Windows when FPC reuses .ppu files",
+      "body": "",
+      "author": "zen010101",
+      "date": "2026-12-31T00:01:05Z",
+      "url": "https://github.com/synopse/mORMot2/commit/ff7d72b3d8402feb59ff33e50c187c4ef3647292",
+      "parents": [
+        "814f8b3d4133fd7b1819925ff97a23ace66b20f2"
+      ],
+      "stats": {
+        "additions": 4,
+        "deletions": 4,
+        "files": 1
+      },
+      "files": [
+        {
+          "path": "src/db/mormot.db.raw.sqlite3.static.pas",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 4,
+          "patch": "@@ -200,18 +200,18 @@ implementation\n \r\n   {$ifdef OSWINDOWS}\r\n     {$ifdef CPUINTEL}\r\n-      // libkernel32.a should be linked after libsqlite3.a: use another path than\r\n-      // mormot.lib.static.pas because FPC ignores any duplicated library name\r\n+      // libkernel32.a should be read after libsqlite3.a: \"shared\" ensures it,\r\n+      // even if mormot.lib.static.pas also links it and units come from .ppu\r\n       {$ifdef CPU64}\r\n         {$linklib ..\\..\\static\\x86_64-win64\\libsqlite3.a}\r\n-        {$linklib ..\\..\\static\\.\\x86_64-win64\\libkernel32.a}\r\n+        {$linklib ..\\..\\static\\x86_64-win64\\libkernel32.a, shared}\r\n       {$else}\r\n         {$ifdef SQLITE3_LEGACYXP}\r\n           {$linklib ..\\..\\static\\i386-win32\\libsqlite3legacyxp.a}\r\n         {$else}\r\n           {$linklib ..\\..\\static\\i386-win32\\libsqlite3.a}\r\n         {$endif SQLITE3_LEGACYXP}\r\n-        {$linklib ..\\..\\static\\.\\i386-win32\\libkernel32.a}\r\n+        {$linklib ..\\..\\static\\i386-win32\\libkernel32.a, shared}\r\n       {$endif CPU64}\r\n     {$else}\r\n       {$ifdef OSWINARM}\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "fix",
+        "severity": "medium"
+      },
+      "areas": [
+        "Database"
+      ],
+      "units": [
+        "mormot.db.raw.sqlite3.static"
+      ],
+      "pr": null,
+      "is_merge": false
+    },
+    {
+      "sha": "5b7a1bfc6e0a665862000cc0522aa0d8a28384ec",
+      "short_sha": "5b7a1bfc",
+      "subject": "core: TSystemUse now tracks the process RAM on Android",
+      "body": "- Android denies /proc/stat to regular applications, so RetrieveSystemTimes()\n  returns false and TSystemUse did not gather anything\n- /proc/[pid]/stat of the current process is still available: keep the RAM\n  information, with a CPU usage of 0\n- system-wide checks in TTestCoreBase.Debugging now follow the availability\n  of RetrieveSystemTimes() on Android, and stay mandatory on other systems",
+      "author": "tf",
+      "date": "2026-12-22T07:04:03Z",
+      "url": "https://github.com/synopse/mORMot2/commit/5b7a1bfc6e0a665862000cc0522aa0d8a28384ec",
+      "parents": [
+        "b7a7b6ac8a370fe01acbc1be2004ac8a37bb01fe"
+      ],
+      "stats": {
+        "additions": 27,
+        "deletions": 12,
+        "files": 3
+      },
+      "files": [
+        {
+          "path": "src/core/mormot.core.os.pas",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -4119,6 +4119,7 @@ function RetrieveProcessInfo(PID: cardinal; out KernelTime, UserTime: Int64;\n /// return the system-wide time usage information\r\n // - under Windows, is a wrapper around GetSystemTimes() kernel API call\r\n // - will use /proc/stat on Linux, or kern.cp_time sysctl on BSD\r\n+// - returns false on Android, if /proc/stat access is denied to applications\r\n // - returned KernelTime includes IdleTime, as with GetSystemTimes() WinAPI\r\n // - on Linux, IdleTime includes iowait and steal (CPU unavailable to the guest),\r\n // and KernelTime also accounts for irq and softirq; guest is already in user/nice\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "src/core/mormot.core.perf.pas",
+          "status": "modified",
+          "additions": 11,
+          "deletions": 4,
+          "patch": "@@ -854,6 +854,7 @@   TSystemUseProcess = record\n   // - you should execute BackgroundExecute on a regular pace (e.g. every second)\r\n   // to gather low-level CPU and RAM information for the given set of processes\r\n   // - is able to keep an history of latest sample values\r\n+  // - on Android, CPU usage stays at 0 if /proc/stat access is denied by the OS\r\n   // - use Current class function to access a process-wide instance\r\n   TSystemUse = class(TObjectRWLightLock)\r\n   protected\r\n@@ -3713,9 +3714,14 @@ procedure TSystemUse.OnTimerExecute(Sender: TObject);\n begin\r\n   if (self = nil) or\r\n      (fProcess = nil) or\r\n-     (fHistoryDepth = 0) or\r\n-     not fProcessInfo.Start then\r\n+     (fHistoryDepth = 0) then\r\n     exit;\r\n+  {$ifdef OSANDROID}\r\n+  fProcessInfo.Start; // if /proc/stat is denied: CPU = 0 but RAM is available\r\n+  {$else}\r\n+  if not fProcessInfo.Start then\r\n+    exit;\r\n+  {$endif OSANDROID}\r\n   fTimer := Sender;\r\n   now := NowUtc;\r\n   fSafe.WriteLock;\r\n@@ -3746,8 +3752,9 @@ constructor TSystemUse.Create(const aProcessID: array of integer;\n begin\r\n   inherited Create; // may have been overriden\r\n   fProcesses.Init(TypeInfo(TSystemUseProcessDynArray), fProcess);\r\n-  if not RetrieveSystemTimes(it, kt, ut) then\r\n-    exit; // no system monitoring API on Linux or oldest Windows\r\n+  if not RetrieveSystemTimes(it, kt, ut) and\r\n+     not fProcessInfo.Init then // e.g. /proc/stat is denied on Android\r\n+    exit; // no system monitoring API, e.g. on oldest Windows\r\n   if aHistoryDepth <= 0 then\r\n     aHistoryDepth := 1;\r\n   fHistoryDepth := aHistoryDepth;\r",
+          "patch_truncated": false
+        },
+        {
+          "path": "test/test.core.base.pas",
+          "status": "modified",
+          "additions": 15,
+          "deletions": 8,
+          "patch": "@@ -15315,6 +15315,7 @@ procedure TTestCoreBase.Debugging;\n     data: TSystemUseData;\r\n     idl, krn, usr: single;\r\n     su: TSystemUse;\r\n+    sys: boolean;\r\n     {$ifdef OSLINUXANDROID}\r\n     stat: RawUtf8;\r\n     idleTicks: Int64;\r\n@@ -15393,25 +15394,31 @@ procedure TTestCoreBase.Debugging;\n     Check(k2 + u2 > k1 + u1, 'cpu time');\r\n     Check(not RetrieveProcessInfo($7ffffff0, k1, u1, work, virt), 'no pid');\r\n     // TProcessInfo\r\n+    sys := RetrieveSystemTimes(pk, k2, u2);\r\n+    {$ifndef OSANDROID} // /proc/stat may be denied to Android applications\r\n+    Check(sys, 'system times');\r\n+    {$endif OSANDROID}\r\n     Check(info.Init, 'init');\r\n     {$ifdef OSWINDOWS}\r\n     Check(not info.PerSystem(idl, krn, usr), 'no Start');\r\n     {$else}\r\n-    Check(info.PerSystem(idl, krn, usr), 'since boot');\r\n-    CheckSame(idl + krn + usr, 100, 0.01, 'sum');\r\n+    Check(info.PerSystem(idl, krn, usr) = sys, 'since boot');\r\n+    if sys then\r\n+      CheckSame(idl + krn + usr, 100, 0.01, 'sum');\r\n     {$endif OSWINDOWS}\r\n-    Check(info.Start, 'start');\r\n+    Check(info.Start = sys, 'start');\r\n     pk := 0;\r\n     pu := 0;\r\n     Check(info.PerProcess(pid, nil, data, pk, pu), 'perprocess1');\r\n     Check(pk + pu > 0, 'prev');\r\n     Spin(200);\r\n-    Check(info.Start, 'start2');\r\n+    Check(info.Start = sys, 'start2');\r\n     Check(info.PerProcess(pid, nil, data, pk, pu), 'perprocess2');\r\n-    Check(data.Kernel + data.User > 0, 'percent');\r\n+    Check((data.Kernel + data.User > 0) = sys, 'percent');\r\n     Check(data.WorkKB > 0, 'data.workkb');\r\n-    Check(info.PerSystem(idl, krn, usr), 'persystem');\r\n-    CheckSame(idl + krn + usr, 100, 0.01, 'sum2');\r\n+    Check(info.PerSystem(idl, krn, usr) = sys, 'persystem');\r\n+    if sys then\r\n+      CheckSame(idl + krn + usr, 100, 0.01, 'sum2');\r\n     {$ifdef OSLINUXANDROID}\r\n     pk := high(Int64);\r\n     pu := high(Int64);\r\n@@ -15426,7 +15433,7 @@ procedure TTestCoreBase.Debugging;\n       su.OnTimerExecute(nil);\r\n       Spin(200);\r\n       su.OnTimerExecute(nil);\r\n-      Check(su.Percent > 0, 'su.percent');\r\n+      Check((su.Percent > 0) = sys, 'su.percent');\r\n       Check(su.KB > 0, 'su.kb');\r\n       {$ifdef OSLINUXANDROID}\r\n       data := su.Data;\r",
+          "patch_truncated": false
+        }
+      ],
+      "guess": {
+        "category": "compat",
+        "severity": "low"
+      },
+      "areas": [
+        "Core",
+        "Tests"
+      ],
+      "units": [
+        "mormot.core.os",
+        "mormot.core.perf"
+      ],
+      "pr": null,
+      "is_merge": false
+    }
+  ]
+}
